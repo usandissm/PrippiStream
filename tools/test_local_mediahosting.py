@@ -1,5 +1,6 @@
 """Installed MH resolver and SPORT LIVE integration, offline Kodi doubles."""
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -12,7 +13,25 @@ from urllib.parse import parse_qs
 
 s = runpy.run_path('tools/test_local_event_calendar.py')
 s['load']('eventavailability')
-mh = s['load']('mediahosting')
+
+def load_local(name):
+    path = os.path.join(os.path.dirname(__file__), '..', 'platformcode', name + '.py')
+    spec = importlib.util.spec_from_file_location('platformcode.' + name, path)
+    module = importlib.util.module_from_spec(spec)
+    setattr(sys.modules['platformcode'], name, module)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+catalog = load_local('live_catalog')
+# This suite covers the native parser, not the remote authenticated catalogue.
+catalog.refresh = lambda: None
+catalog.online_rows = lambda row: []
+catalog.channel_allowed = lambda channel: True
+load_local('live_profiles')
+load_local('live_channel_name')
+load_local('managed_live')
+mh = load_local('mediahosting')
 
 
 class Item:
@@ -35,7 +54,7 @@ class ListItem:
 
 
 sys.modules['xbmcgui'] = types.SimpleNamespace(ListItem=ListItem)
-with open(os.path.join(s['ROOT'], 'platformcode', 'sportchannels.py'), encoding='utf-8-sig') as stream:
+with open(os.path.join(os.path.dirname(__file__), '..', 'platformcode', 'sportchannels.py'), encoding='utf-8-sig') as stream:
     tree = ast.parse(stream.read())
 functions = {'_parse_sport_backend', '_channel_token_valid', 'build_items',
              'resolve_listitem', 'resolve_validated_listitem', '_sport_canonical_title'}
@@ -69,6 +88,14 @@ class MediaHostingTest(unittest.TestCase):
         with patch.object(mh, 'online', return_value=False):
             values = g['_parse_sport_backend']()
         self.assertEqual(['skysportuno'], [v['par'] for v in values])
+
+    def test_sky2_survives_missing_primary_catalog(self):
+        self.docs['sky2']['items'].append({'title': 'Sky Sport Uno [FS]', 'myresolve': 'freeshot@@skysportUnoIT'})
+        g['_backend_get'] = lambda code: None if code == 'sky' else json.dumps(self.docs[code])
+        with patch.object(mh, 'online', return_value=True), patch.dict(g, {'_freeshot_ok': lambda code: code == 'skysportUnoIT'}):
+            values = g['_parse_sport_backend']()
+        self.assertEqual(['dazn_mh', 'skysportuno'], [v['par'] for v in values])
+        self.assertEqual('skysportUnoIT', values[1]['_validated_code'])
 
     def test_unrelated_mediahosting_channel_not_imported(self):
         self.docs['sky2']['items'][0]['title'] = 'Another Channel [MH]'

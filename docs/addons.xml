@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addons>
-<addon id="plugin.video.prippistream" name="PrippiStream" version="2.0.9" provider-name="usandissm">
+<addon id="plugin.video.prippistream" name="PrippiStream" version="2.0.10" provider-name="usandissm">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
     <!-- <import addon="script.module.libtorrent" optional="true"/> -->
@@ -43,9 +43,10 @@
     </assets>
       <news>Novità dell’aggiornamento
 
-• Corretto un crash durante l’aggiornamento degli eventi live.
-• Cambio canale più rapido, con meno passaggi visibili dalla home.
-• Loghi dei canali mostrati nelle proporzioni originali.</news>
+• Migliorata la riproduzione dei canali Live e la gestione delle sorgenti alternative.
+• Aggiornamento automatico degli indirizzi delle sorgenti supportate.
+• Nuova sezione Accesso Live nelle impostazioni per associare il dispositivo dalla dashboard, senza codici.
+• Corretti errori nei controlli iniziali e migliorata la compatibilità con Kodi.</news>
     <description lang="it">Naviga velocemente sul web e guarda i contenuti presenti</description>
     <disclaimer>[COLOR red]The owners and submitters to this addon do not host or distribute any of the content displayed by these addons nor do they have any affiliation with the content providers.[/COLOR]
     [COLOR yellow]Kodi ┬® is a registered trademark of the XBMC Foundation. We are not connected to or in any other way affiliated with Kodi, Team Kodi, or the XBMC Foundation. Furthermore, any software, addons, or products offered by us will receive no support in official Kodi channels, including the Kodi forums and various social networks.[/COLOR]</disclaimer>

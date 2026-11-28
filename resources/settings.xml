@@ -157,6 +157,12 @@
                  action="RunPlugin(plugin://plugin.video.prippistream/?eyJhY3Rpb24iOiJwcm9maWxlX3NldHVwIiwiY2hhbm5lbCI6InNldHRpbmcifQ==)"/>
     </category>
 
+    <category label="Accesso Live">
+        <setting id="live_access_setup" type="action" label="Richiedi accesso o controlla approvazione"
+                 action="RunPlugin(plugin://plugin.video.prippistream/?eyJhY3Rpb24iOiJsaXZlX2FjY2Vzc19zZXR1cCIsImNoYW5uZWwiOiJzZXR0aW5nIn0=)"/>
+        <setting type="lsep" label="Approva il dispositivo dalla dashboard. Non servono codici."/>
+    </category>
+
     <!-- Supporto -->
     <category label="Supporto">
         <setting label="Diagnostica" type="lsep"/>

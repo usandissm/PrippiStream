@@ -5,6 +5,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.error import HTTPError
 
 URL = 'https://prippistream-live.prippistream-profiles.workers.dev/v1/catalog'
 LOCK = threading.Lock()
@@ -23,19 +24,38 @@ def refresh(reserved=False):
             return
         STATE['due'] = current + 15
     try:
-        from platformcode import config
-        token = (Path(config.get_data_path()) / 'live-catalog.token').read_text(encoding='ascii').strip()
-        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        from platformcode import live_device_access
+        tokens = live_device_access.catalog_tokens()
+        if not tokens:
             return
-        req = Request(URL, headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'PrippiStream-Live/1.0'})
-        with build_opener(NoRedirect()).open(req, timeout=3) as r:
-            payload = json.loads(r.read(524289))
+        payload = None
+        accepted = ''
+        for token in tokens:
+            req = Request(URL, headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'PrippiStream-Live/1.0'})
+            try:
+                with build_opener(NoRedirect()).open(req, timeout=3) as r:
+                    raw = r.read(524289)
+                if len(raw) > 524288:
+                    return
+                payload = json.loads(raw)
+                accepted = token
+                break
+            except HTTPError as error:
+                if error.code not in (401, 403):
+                    raise
+                error.close()
+        if payload is None:
+            with LOCK:
+                STATE.update(channels=[], rules={}, received=0.0, resolvers={})
+            return
         rules = payload['rules']
         channels = payload.get('channels', [])
         if payload['version'] != 1 or not isinstance(rules, dict) or not isinstance(channels, list):
             return
+        live_device_access.promote(accepted)
         with LOCK:
             STATE.update(rules=rules, channels=channels, received=time.monotonic(),
+                         resolvers=payload.get('resolvers',{}),
                          revision=payload.get('updated'))
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -53,7 +73,7 @@ def channel_allowed(ch):
     route = ch.get('_validated_route') or ch.get('kind')
     route = 'dedi' if route in ('daddy', 'daddycode') else route
     markers = [key + ':channel', family + ':channel', 'family_' + family + ':channel']
-    if route in ('dedi', 'freeshot', 'mediahosting', 'iptv'):
+    if route in ('dedi', 'freeshot', 'mediahosting', 'iptv', 'managed'):
         markers.extend((key + ':' + route, family + ':' + route))
     return not any(rules.get(k) is False for k in markers)
 
@@ -72,10 +92,11 @@ def online_rows(group):
     for row in rows:
         if row.get('group') != group:
             continue
-        kind = {'dedi': 'daddy', 'freeshot': 'freeshot', 'mediahosting': 'mediahosting', 'iptv': 'iptv_vm'}.get(row.get('route'))
+        kind = {'dedi': 'daddy', 'freeshot': 'freeshot', 'mediahosting': 'mediahosting',
+                'iptv': 'iptv_vm', 'managed': 'managed'}.get(row.get('route'))
         if not kind:
             continue
-        if kind == 'iptv_vm':
+        if kind in ('iptv_vm','managed'):
             from platformcode.live_iptv_direct_local import play_token
             if not play_token():
                 continue

@@ -1,4 +1,4 @@
-const rules = /^[a-z0-9_]{1,128}:(channel|iptv|dedi|mediahosting|freeshot)$/;
+const rules = /^[a-z0-9_]{1,128}:(channel|iptv|dedi|mediahosting|freeshot|managed)$/;
 const response = (data, status = 200) => Response.json(data, {
   status, headers: {"cache-control": "no-store", "x-content-type-options": "nosniff"},
 });
@@ -77,13 +77,41 @@ export function validate(payload) {
   for (const row of channels) {
     if (!row || !/^[a-z0-9_]{1,128}$/.test(row.id) ||
         typeof row.title !== "string" || row.title.length > 128 || /https?:|plugin:/i.test(row.title) ||
-        !["dedi", "freeshot", "mediahosting", "iptv"].includes(row.route) ||
+        !["dedi", "freeshot", "mediahosting", "iptv", "managed"].includes(row.route) ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(row.code) ||
-        (row.route === "iptv" && row.code !== row.id) || !["sky", "sport"].includes(row.group))
+        (["iptv", "managed"].includes(row.route) && row.code !== row.id) ||
+        (row.route === "managed" && !/^disc_[a-f0-9]{64}$/.test(row.id)) ||
+        !["sky", "sport"].includes(row.group))
       return null;
     clean.push({id: row.id, title: row.title, route: row.route, code: row.code, group: row.group});
   }
-  return {version: 1, rules: Object.fromEntries(pairs), channels: clean};
+  const result = {version: 1, rules: Object.fromEntries(pairs), channels: clean};
+  if (payload.resolvers !== undefined) {
+    if (!payload.resolvers || typeof payload.resolvers !== 'object' || Array.isArray(payload.resolvers)) return null;
+    const profiles = {};
+    for (const [kind, config] of Object.entries(payload.resolvers)) {
+      if (!['mediahosting','freeshot'].includes(kind) || !config || typeof config !== 'object') return null;
+      const profile = {};
+      for (const key of ['stream','player','referer','origin','user_agent']) {
+        const value = config[key];
+        if (value === undefined) continue;
+        if (typeof value !== 'string' || value.length > 2048 || /[\r\n\0|\\]/.test(value)) return null;
+        if (key !== 'user_agent') {
+          let url;
+          try { url = new URL(value.replaceAll('{code}','123').replaceAll('{token}','fixture')); } catch { return null; }
+          if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
+              (url.port && url.port !== '443') || !url.hostname.includes('.') ||
+              /^(?:\d+\.){3}\d+$/.test(url.hostname) || url.hostname.endsWith('.local')) return null;
+        }
+        if (/\{(?!code\}|token\})/.test(value)) return null;
+        profile[key] = value;
+      }
+      if (!profile.stream || (kind === 'freeshot' && !profile.player)) return null;
+      profiles[kind] = profile;
+    }
+    result.resolvers = profiles;
+  }
+  return result;
 }
 
 export class LiveCatalog {

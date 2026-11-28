@@ -1,3 +1,11 @@
+## 2.0.10
+Novità dell’aggiornamento
+
+- Migliorata la riproduzione dei canali Live e la gestione delle sorgenti alternative.
+- Aggiornamento automatico degli indirizzi delle sorgenti supportate.
+- Nuova sezione Accesso Live nelle impostazioni per associare il dispositivo dalla dashboard, senza codici.
+- Corretti errori nei controlli iniziali e migliorata la compatibilità con Kodi.
+
 ## 2.0.9
 Novità dell’aggiornamento
 

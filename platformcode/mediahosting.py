@@ -21,6 +21,10 @@ def source(code):
     code = str(code or '')
     if not re.fullmatch(r'[0-9]{1,6}', code):
         return None
+    from platformcode import live_profiles
+    remote=live_profiles.profile('mediahosting')
+    if remote:
+        return dict(url=live_profiles.address(remote['stream'],code),kind='hls',headers=live_profiles.headers(remote))
     return dict(url=STREAM_TEMPLATE.format(stream=code), kind='hls',
                 headers={'User-Agent': UA, 'Referer': REFERER, 'Origin': REFERER.rstrip('/')})
 

@@ -19,6 +19,11 @@ from platformcode import config, logger, platformtools
 CHANNELNAME = "setting"
 
 
+def live_access_setup(item):
+    from platformcode import live_device_access
+    live_device_access.setup()
+
+
 def profile_setup(item):
     from platformcode import profile_kodi
     profile_kodi.setup()

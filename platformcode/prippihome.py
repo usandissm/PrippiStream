@@ -2283,7 +2283,10 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         except TimeoutError:
             pass
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            # Kodi's Python 3.8 does not support cancel_futures (Python 3.9+).
+            for job in jobs:
+                job.cancel()
+            pool.shutdown(wait=False)
         if checked['hidden'] and self._alive and getattr(self, '_play_gen', 0) == generation:
             changed = []
             with self._rows_lock:
@@ -5707,7 +5710,9 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
                 _dad  = ('daddy',    lambda: sportchannels.daddy_listitem(item))
                 _dadf = ('daddy_ff', lambda: sportchannels.daddy_ff_listitem(item))
                 _route = getattr(item, 'sport_validated_route', '')
-                if _route == 'daddy':
+                if kind == 'managed':
+                    candidates = [_fresh]
+                elif _route == 'daddy':
                     # The backend had selected Daddy during the probe. Try it
                     # first, then recompute the channel's normal source.
                     candidates = ([_dadf, _prim, _fresh] if sportchannels.is_prefer_ff(par)
@@ -5725,6 +5730,10 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
                         return sportchannels.vm_iptv_listitem(item, rejected_slots, release_lease)
                     candidates = [('fresh_primary', _direct), ('alternate_iptv', _direct)]
 
+                from platformcode import managed_live
+                candidates.extend(('catalogue_alternate', lambda alt=alt: sportchannels.resolve_listitem(alt))
+                                  for _, alt in managed_live.alternatives(item))
+
                 played = False
                 for _src, _resolve in candidates:
                     if my_gen != self._play_gen:
@@ -5739,8 +5748,6 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
                     if not _li:
                         logger.info('[PrippiHome] live source unavailable: %s via %s' %
                                     (par or item.fulltitle or item.title, _src))
-                        if kind == 'iptv_vm':
-                            break  # allocator has already checked the available candidates
                         continue                              # this source unavailable → next
                     _close_busy()                             # reveal the player
                     logger.info('[PrippiHome] play %s via %s' % (par, _src))
