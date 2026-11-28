@@ -140,24 +140,30 @@ def repair_completed():
     changed a 100% row to ``error`` although its encrypted file was intact.
     Progress at 100% plus a non-empty target is the durable completion marker.
     """
-    repaired = 0
     with _lock:
         data = _read(safe=True)
         if data is _READ_ERROR:
             return 0
-        for entry in data.values():
-            try:
-                complete = float(entry.get('progress', 0) or 0) >= 99.9
-            except Exception:
-                complete = False
-            if entry.get('status') != 'done' and complete and _has_playable_file(entry):
-                entry['status'] = 'done'
-                entry['progress'] = 100.0
-                entry['error'] = ''
-                entry['timestamp'] = _time.time()
-                repaired += 1
-        if repaired:
-            _write(data)
+        repaired = _repair_snapshot(data)
+    return repaired
+
+
+def _repair_snapshot(data):
+    """Caller owns _lock. Reuse an existing read, including for get_all()."""
+    repaired = 0
+    for entry in data.values():
+        try:
+            complete = float(entry.get('progress', 0) or 0) >= 99.9
+        except Exception:
+            complete = False
+        if entry.get('status') != 'done' and complete and _has_playable_file(entry):
+            entry['status'] = 'done'
+            entry['progress'] = 100.0
+            entry['error'] = ''
+            entry['timestamp'] = _time.time()
+            repaired += 1
+    if repaired:
+        _write(data)
     return repaired
 
 
@@ -189,9 +195,11 @@ def get(key):
 
 def get_all():
     """All entries, most-recent first."""
-    repair_completed()
     with _lock:
-        data = _read()
+        data = _read(safe=True)
+        if data is _READ_ERROR:
+            return []
+        _repair_snapshot(data)
     entries = list(data.values())
     entries.sort(key=lambda e: e.get('timestamp', 0), reverse=True)
     return entries

@@ -160,7 +160,6 @@ open class PlayerActivity : ComponentActivity() {
     private var liveRowItems = JSONArray()
     private var liveRowIndex = -1
     private var liveRetryCount = 0
-    private var livePoolAttempt = 0
     private val liveSwitching = AtomicBoolean(false)
     // Direzione dell'ultimo zapping: serve per saltare automaticamente un
     // canale che resta in buffering, mantenendo avanti/indietro.
@@ -1915,7 +1914,6 @@ open class PlayerActivity : ComponentActivity() {
                     updateLiveGuideText(target.title, target.plot)
                     liveGuideView.text = liveGuideText
                     liveRetryCount = 0
-                    livePoolAttempt = 0
                     android.util.Log.i(
                         "Prippi",
                         "Zapping Live -> ${target.title} (${selectedIndex + 1}/${liveRowItems.length()})",
@@ -2428,9 +2426,41 @@ open class PlayerActivity : ComponentActivity() {
         }.getOrDefault(emptyList())
     }
 
-    // Dormant compatibility hook: never load accounts or contact a legacy pool.
-    @Suppress("UNUSED_PARAMETER")
-    private fun retryIptvPool(generation: Long, current: ExoPlayer, detail: String): Boolean = false
+    private fun retryLiveAlternative(current: ExoPlayer): Boolean {
+        val index = currentCandidateIndex
+        val request = playbackCandidates.getOrNull(index) ?: return false
+        val raw = liveRowItems.optJSONObject(liveRowIndex)
+            ?: runCatching { JSONObject(contentJson) }.getOrNull() ?: return false
+        val attempt = request.liveSourceIndex + 1
+        if (attempt !in 1..4 || (raw.optJSONArray("sport_alternates")?.length() ?: 0) < attempt) return false
+        val generation = nextPlaybackGeneration()
+        val operation = asyncOperationGeneration.get()
+        current.release()
+        player = null
+        statusView.text = "Provo un’altra sorgente del canale…"
+        statusView.visibility = View.VISIBLE
+        Thread({
+            val replacement = runCatching {
+                PlaybackRequest.fromJson(PythonBridge.resolveLiveAttempt(raw, attempt))
+            }.getOrNull()?.takeIf { it.url.isNotBlank() && it.liveSourceIndex >= attempt }
+            runOnUiThread {
+                if (!isPlaybackGenerationActive(generation) || !isAsyncOperationActive(operation)) return@runOnUiThread
+                if (replacement != null && index in playbackCandidates.indices) {
+                    playbackCandidates = playbackCandidates.toMutableList().apply { set(index, replacement) }
+                    liveRetryCount = 0
+                    startPlaybackCandidate(index)
+                } else {
+                    liveRetryCount = 0
+                    liveSwitching.set(false)
+                    statusView.text = "Canale non disponibile"
+                    if (liveRowItems.length() > 1 && liveRowIndex >= 0) {
+                        switchLiveChannel(liveSwitchDirection, userInitiated = false)
+                    }
+                }
+            }
+        }, "PrippiLiveAlternative").apply { isDaemon = true }.start()
+        return true
+    }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun startPlaybackCandidate(index: Int) {
@@ -2598,6 +2628,8 @@ open class PlayerActivity : ComponentActivity() {
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        var liveEverReady = false
+        val livePreparedAt = android.os.SystemClock.elapsedRealtime()
         player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build().also { current ->
@@ -2632,6 +2664,11 @@ open class PlayerActivity : ComponentActivity() {
                         }
                         when (playbackState) {
                             Player.STATE_READY -> {
+                                if (!liveEverReady && isChannelPlayback()) {
+                                    AppDiagnostics.event("live_ready source=${currentRequest?.liveSourceIndex ?: 0} " +
+                                        "manifest=$manifest elapsed_ms=${android.os.SystemClock.elapsedRealtime()-livePreparedAt}")
+                                }
+                                liveEverReady = true
                                 timeshiftBufferingStarted = 0L
                                 timelinePreview?.prepareTimeline(current.duration, current.currentPosition)
                                 liveSwitching.set(false)
@@ -2721,7 +2758,7 @@ open class PlayerActivity : ComponentActivity() {
                                     },
                                     1_200,
                                 )
-                            } else if (retryIptvPool(generation, current, detail)) {
+                            } else if (retryLiveAlternative(current)) {
                                 liveRetryCount = 0
                             } else {
                                 liveRetryCount = 0
@@ -2738,6 +2775,7 @@ open class PlayerActivity : ComponentActivity() {
                             }
                             return
                         }
+                        if (isChannelPlayback() && retryLiveAlternative(current)) return
                         val next = currentCandidateIndex + 1
                         if (next < playbackCandidates.size && currentRequest?.fallbackEnabled != false) {
                             startPositionMs = current.currentPosition.coerceAtLeast(startPositionMs)
@@ -2845,14 +2883,36 @@ open class PlayerActivity : ComponentActivity() {
                 }
                 current.playWhenReady = true
                 current.prepare()
+                if (isChannelPlayback()) {
+                    progressHandler.postDelayed(object : Runnable {
+                        private var bufferingSince = 0L
+                        override fun run() {
+                            if (!isPlaybackGenerationActive(generation) || player !== current) return
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (liveEverReady && current.playWhenReady &&
+                                current.playbackState == Player.STATE_BUFFERING &&
+                                timeshiftRequestedBehind <= LiveTimeshiftPolicy.LIVE_TOLERANCE_MS) {
+                                if (bufferingSince == 0L) bufferingSince = now
+                                if (now - bufferingSince >= 15_000L) {
+                                    AppDiagnostics.event("live_stall_fallback source=${currentRequest?.liveSourceIndex ?: 0}")
+                                    if (retryLiveAlternative(current)) return
+                                    bufferingSince = now
+                                }
+                            } else bufferingSince = 0L
+                            progressHandler.postDelayed(this, 1_500L)
+                        }
+                    }, 1_500L)
+                }
                 updatePictureInPictureParams()
                 if (liveRowItems.length() > 1) {
                     progressHandler.postDelayed({
                         if (isPlaybackGenerationActive(generation) &&
                             player === current &&
+                            !liveEverReady &&
                             current.playbackState != Player.STATE_READY
                         ) {
-                            android.util.Log.w("Prippi", "Zapping Live non avviato entro il timeout: salto al canale successivo")
+                            android.util.Log.w("Prippi", "Avvio Live oltre il timeout")
+                            if (retryLiveAlternative(current)) return@postDelayed
                             current.release()
                             player = null
                             liveSwitching.set(false)

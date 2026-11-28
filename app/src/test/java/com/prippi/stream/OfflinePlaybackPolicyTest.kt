@@ -36,6 +36,37 @@ class OfflinePlaybackPolicyTest {
         assertTrue(title.contains("S01E02"))
         assertTrue(title.contains("Puntata 2"))
     }
+    @Test fun availabilityIndexMatchesExistingPolicyIncludingIncompleteAndOtherSeries() {
+        val library = listOf(entry(episode(1)), entry(episode(2), "downloading"),
+            entry(episode(3, "200")), entry(episode(4)))
+        val index = OfflinePlaybackPolicy.Availability(library)
+        for (show in listOf("100", "200")) for (number in 1..6) {
+            val item = episode(number, show)
+            assertEquals(OfflinePlaybackPolicy.find(item, library) != null, index.contains(item))
+        }
+    }
+
+    @Test fun availabilityDoesNotReparseDownloadMetadataForEachLookup() {
+        val raw = episode(1).toJson().put("_app_episode_queue", org.json.JSONArray().apply {
+            repeat(60) { put(episode(it + 1).toJson()) }
+        })
+        val library = listOf(entry(ContentItem.fromJson(raw)))
+        val index = OfflinePlaybackPolicy.Availability(library)
+        repeat(100) {
+            assertTrue(index.contains(episode(1)))
+            assertFalse(index.contains(episode(2)))
+        }
+    }
+    @Test fun badgeRevisionIgnoresPollingButTracksCompletionRemovalAndMissingFile() {
+        val done = entry(episode(1))
+        val active = entry(episode(2), "downloading").copy(key = "active")
+        val before = OfflinePlaybackPolicy.availabilityRevision(listOf(done, active))
+        assertEquals(before, OfflinePlaybackPolicy.availabilityRevision(listOf(
+            active.copy(progress = 75f, totalBytes = 123456L), done.copy(progress = 100f))))
+        assertNotEquals(before, OfflinePlaybackPolicy.availabilityRevision(listOf(done, active.copy(status = "done"))))
+        assertNotEquals(before, OfflinePlaybackPolicy.availabilityRevision(listOf(active)))
+        assertNotEquals(before, OfflinePlaybackPolicy.availabilityRevision(listOf(done.copy(offlineAvailable = false), active)))
+    }
     @Test fun cwDoesNotPersistLocalTransportOrMediaCredentials() {
         val raw = episode(1).toJson().put("_app_offline_download_key", "private-local-key")
             .put("_app_media_url", "https://example.invalid/signed")

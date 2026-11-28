@@ -17,6 +17,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def has_current_catalog():
+    with LOCK:
+        return bool(STATE['received'] and time.monotonic()-STATE['received']<600
+                    and STATE.get('channels'))
+
+
 def start_refresh(force=False):
     with LOCK:
         if STATE['loading'] or (not force and time.monotonic() < STATE['due']):
@@ -72,7 +78,7 @@ def _refresh():
             (data / pending_name).replace(data / active_name)
         retry_after = 8 if pending and not accepted_pending else 60
         with LOCK:
-            STATE.update(rules=rules, channels=channels, received=time.monotonic())
+            STATE.update(rules=rules, channels=channels, received=time.monotonic(),resolvers=payload.get('resolvers',{}))
     except HTTPError as error:
         status = ('http', error.code)
         if error.code not in (401, 403):
@@ -107,7 +113,7 @@ def channel_allowed(ch, rules=None):
     route = ch.get('_validated_route') or ch.get('kind')
     route = 'dedi' if route in ('daddy', 'daddycode') else route
     markers = [key + ':channel', family + ':channel', 'family_' + family + ':channel']
-    if route in ('dedi', 'freeshot', 'mediahosting', 'iptv'):
+    if route in ('dedi', 'freeshot', 'mediahosting', 'iptv', 'managed'):
         markers.extend((key + ':' + route, family + ':' + route))
     return not any(rules.get(k) is False for k in markers)
 
@@ -130,11 +136,13 @@ def online_rows(group):
         if not isinstance(row, dict) or row.get('group') != group:
             continue
         kind = {'iptv': 'iptv_vm', 'mediahosting': 'mediahosting',
-                'freeshot': 'freeshot', 'dedi': 'daddy'}.get(row.get('route'))
+                'freeshot': 'freeshot', 'dedi': 'daddy','managed': 'managed'}.get(row.get('route'))
         key, title, code = (row.get(k) for k in ('id', 'title', 'code'))
         if not kind or not all(isinstance(v, str) for v in (key, title, code)):
             continue
         if kind == 'iptv_vm' and (not enabled or device_hidden(key)):
+            continue
+        if kind == 'managed' and not enabled:
             continue
         item = dict(title=title, par=key, kind=kind, _catalog_id=key,
                     source_code=code, _validated_code=code,

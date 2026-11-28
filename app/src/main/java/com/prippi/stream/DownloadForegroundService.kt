@@ -62,8 +62,7 @@ class DownloadForegroundService : Service() {
             pythonReady = true
             PythonBridge.setDownloadNetworkAvailable(networkValidated.get())
             while (true) {
-                val entries = PythonBridge.downloads(resumeInterrupted = first && restoreAfterRestart)
-                    .map { DownloadEntry.fromJson(it) }
+                val entries = DownloadLibrary.read(resumeInterrupted = first && restoreAfterRestart)
                 first = false
                 val active = entries.filter { it.isActive }
                 if (active.isEmpty()) {

@@ -177,6 +177,12 @@ def test_offline_gate_blocks_following_jobs_until_validated():
 
 if __name__ == "__main__":
     test_db_excludes_paused_and_repairs_completed()
+    # Listing repairs on the same snapshot rather than reading the whole DB
+    # separately for repair and listing.
+    from unittest.mock import patch
+    with patch.object(downloads_db, '_read', wraps=downloads_db._read) as reads:
+        downloads_db.get_all()
+        assert reads.call_count == 1, reads.call_count
     test_duplicate_is_ignored_without_changing_state()
     test_offline_gate_blocks_following_jobs_until_validated()
     print("download state regression tests: OK")

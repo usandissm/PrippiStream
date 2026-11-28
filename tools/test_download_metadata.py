@@ -2,12 +2,33 @@
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
 setup = runpy.run_path(str(Path(__file__).with_name('test_live_events.py')), run_name='download_setup')
 bridge = setup['bridge']
 from core.item import Item
 
 class MetadataTest(unittest.TestCase):
+    def test_polling_reuses_metadata_and_changed_identity_invalidates_it(self):
+        bridge._DOWNLOAD_CONTENT_CACHE.clear()
+        item = Item(title='Cached episode', channel='streamingcommunity', contentType='episode')
+        original = bridge._from_item
+        with patch.object(bridge, '_from_item', wraps=original) as decode:
+            first = bridge._download_content({'item_url': item.tourl(), 'progress': 10})
+            second = bridge._download_content({'item_url': item.tourl(), 'progress': 99})
+            self.assertEqual(first, second)
+            self.assertEqual(1, decode.call_count)
+            item.title = 'New metadata'
+            self.assertEqual('New metadata', bridge._download_content({'item_url': item.tourl()})['title'])
+            self.assertEqual(2, decode.call_count)
+
+    def test_missing_or_invalid_metadata_is_not_cached_as_another_entry(self):
+        bridge._DOWNLOAD_CONTENT_CACHE.clear()
+        a = bridge._download_content({'item_url': 'invalid', 'key': 'a', 'title': 'First'})
+        b = bridge._download_content({'item_url': 'invalid', 'key': 'b', 'title': 'Second'})
+        self.assertEqual('First', a['title'])
+        self.assertEqual('Second', b['title'])
+
     def test_old_item_url_recovers_episode_and_provider_parent(self):
         item = Item(title='Episodio 2', channel='streamingcommunity', contentType='episode',
                     contentSeason=1, contentEpisodeNumber=2, contentSerieName='Serie',
