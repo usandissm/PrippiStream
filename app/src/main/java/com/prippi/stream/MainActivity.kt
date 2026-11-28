@@ -906,7 +906,7 @@ private fun PrippiApp(
                     }
                 AppPage.DOWNLOADS -> DownloadsPage(
                     entries = state.downloads,
-                    loading = state.loading,
+                    loading = state.loading || state.downloadsLoading,
                     isTelevision = false,
                     onPlay = { model.playDownload(it, playOffline) },
                     onPause = model::pauseDownload,
@@ -1073,7 +1073,7 @@ private fun TelevisionApp(
                         }
                     AppPage.DOWNLOADS -> DownloadsPage(
                         entries = state.downloads,
-                        loading = state.loading,
+                        loading = state.loading || state.downloadsLoading,
                         isTelevision = true,
                         onPlay = { model.playDownload(it, playOffline) },
                         onPause = model::pauseDownload,
@@ -2420,6 +2420,38 @@ private fun TelevisionActionCard(
 }
 
 @Composable
+private fun rememberOfflineEpisodes(episodes: List<ContentItem>, downloads: List<DownloadEntry>): Set<Int> {
+    // Keep the last result visible during refresh; reset only for a new episode
+    // list, whose indices refer to different rows (e.g. a season change).
+    var available by remember(episodes) { mutableStateOf(emptySet<Int>()) }
+    val revision = remember(downloads) { OfflinePlaybackPolicy.availabilityRevision(downloads) }
+    LaunchedEffect(episodes, revision) {
+        available = withContext(Dispatchers.Default) {
+            val index = OfflinePlaybackPolicy.Availability(downloads)
+            episodes.indices.filterTo(mutableSetOf()) { index.contains(episodes[it]) }
+        }
+    }
+    return available
+}
+
+// Position only, bounded and process-local: never store media URLs or CW here.
+private val pageScrollPositions = object : LinkedHashMap<String, Pair<Int, Int>>(24, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Int>>?) = size > 24
+}
+
+@Composable
+private fun rememberPageScrollState(key: String): androidx.compose.foundation.lazy.LazyListState {
+    val state = remember(key) {
+        val saved = pageScrollPositions[key]
+        androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+    }
+    DisposableEffect(key, state) {
+        onDispose { pageScrollPositions[key] = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+    }
+    return state
+}
+
+@Composable
 private fun TelevisionDetail(
     item: ContentItem,
     downloads: List<DownloadEntry>,
@@ -2439,6 +2471,11 @@ private fun TelevisionDetail(
 ) {
     val dimensions = LocalPrippiDimensions.current
     val scale = dimensions.uiScale
+    val visibleEpisodes = remember(episodes, selectedSeason) {
+        episodes.filter { selectedSeason <= 0 || it.season == selectedSeason }
+    }
+    val offlineEpisodes = rememberOfflineEpisodes(visibleEpisodes, downloads)
+    val detailScroll = rememberPageScrollState("detail-tv:" + item.continueWatchingKey)
     val primaryActionFocus = remember(item.stableKey) { FocusRequester() }
     LaunchedEffect(item.stableKey) {
         delay(160)
@@ -2446,6 +2483,7 @@ private fun TelevisionDetail(
     }
     LazyColumn(
         Modifier.fillMaxSize().focusGroup(),
+        state = detailScroll,
         contentPadding = PaddingValues(bottom = (44f * scale).dp),
         verticalArrangement = Arrangement.spacedBy((20f * scale).dp),
     ) {
@@ -2615,10 +2653,10 @@ private fun TelevisionDetail(
                         Arrangement.spacedBy(dimensions.cardSpacing),
                 ) {
                     itemsIndexed(
-                        episodes.filter { selectedSeason <= 0 || it.season == selectedSeason },
+                        visibleEpisodes,
                         key = { index, episode -> "${episode.stableKey}:$index" },
-                    ) { _, episode ->
-                        val offline = OfflinePlaybackPolicy.find(episode, downloads) != null
+                    ) { index, episode ->
+                        val offline = index in offlineEpisodes
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             TelevisionMediaCard(
                                 item = episode,
@@ -2953,7 +2991,7 @@ private fun DownloadsPage(
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize().focusGroup()) {
+    LazyColumn(Modifier.fillMaxSize().focusGroup(), state = rememberPageScrollState("downloads")) {
         item(key = "download-storage") {
             ListItem(
                 headlineContent = { Text("Spazio disponibile") },
@@ -4594,8 +4632,14 @@ private fun DetailPage(
     onRemoveProgress: (ContentItem) -> Unit,
     isTelevision: Boolean,
 ) {
-    val seasons = episodes.map { it.season.takeIf { season -> season > 0 } ?: 1 }.distinct().sorted()
-    val visibleEpisodes = episodes.filter { (it.season.takeIf { season -> season > 0 } ?: 1) == selectedSeason }
+    val seasons = remember(episodes) {
+        episodes.map { it.season.takeIf { season -> season > 0 } ?: 1 }.distinct().sorted()
+    }
+    val visibleEpisodes = remember(episodes, selectedSeason) {
+        episodes.filter { (it.season.takeIf { season -> season > 0 } ?: 1) == selectedSeason }
+    }
+    val offlineEpisodes = rememberOfflineEpisodes(visibleEpisodes, downloads)
+    val detailScroll = rememberPageScrollState("detail:" + item.continueWatchingKey)
     val hasEpisodePicker = item.isSeries || episodes.isNotEmpty()
     var plotExpanded by rememberSaveable(item.stableKey) { mutableStateOf(false) }
     val displayPlot = overview.ifBlank { item.plot }
@@ -4608,6 +4652,7 @@ private fun DetailPage(
     }
     LazyColumn(
         Modifier.fillMaxSize().focusGroup(),
+        state = detailScroll,
         contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -4743,10 +4788,10 @@ private fun DetailPage(
                 itemsIndexed(
                     visibleEpisodes,
                     key = { index, episode -> "${episode.stableKey}:$index" },
-                ) { _, episode ->
+                ) { index, episode ->
                     EpisodeRow(
                         item = episode,
-                        downloaded = OfflinePlaybackPolicy.find(episode, downloads) != null,
+                        downloaded = index in offlineEpisodes,
                         onPlay = { onPlay(episode, true) },
                         onDownload = { onDownload(episode) },
                     )

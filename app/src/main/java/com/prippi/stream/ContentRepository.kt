@@ -48,7 +48,7 @@ class ContentRepository {
         ContentItem.fromJson(PythonBridge.detailMetadata(item.toJson()), item.channel)
 
     fun downloads(resumeInterrupted: Boolean = false): List<DownloadEntry> =
-        PythonBridge.downloads(resumeInterrupted).map { DownloadEntry.fromJson(it) }
+        DownloadLibrary.read(resumeInterrupted)
 
     fun enqueueDownload(item: ContentItem, targetHeight: Int = 0) =
         PythonBridge.enqueueDownload(item.toJson().apply {
@@ -57,11 +57,11 @@ class ContentRepository {
             put("channel", item.channel)
         }, targetHeight)
 
-    fun pauseDownload(key: String) = PythonBridge.pauseDownload(key)
+    fun pauseDownload(key: String) = try { PythonBridge.pauseDownload(key) } finally { DownloadLibrary.invalidate() }
 
-    fun resumeDownload(key: String) = PythonBridge.resumeDownload(key)
+    fun resumeDownload(key: String) = try { PythonBridge.resumeDownload(key) } finally { DownloadLibrary.invalidate() }
 
-    fun removeDownload(key: String) = PythonBridge.removeDownload(key)
+    fun removeDownload(key: String) = try { PythonBridge.removeDownload(key) } finally { DownloadLibrary.invalidate() }
 
     fun downloadPlayback(key: String): PlaybackRequest =
         PlaybackRequest.fromJson(PythonBridge.downloadPlayback(key))

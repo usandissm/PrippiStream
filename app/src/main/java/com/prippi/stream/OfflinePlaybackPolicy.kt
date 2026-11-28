@@ -4,6 +4,30 @@ import android.content.Context
 import org.json.JSONObject
 
 internal object OfflinePlaybackPolicy {
+    // Progress/speed polling must not invalidate the completed-content badges.
+    fun availabilityRevision(entries: List<DownloadEntry>): List<Pair<String, String>> =
+        entries.filter { it.isComplete }.sortedBy { it.key }.map { it.key to it.contentJson }
+
+    /** Build once off the UI thread, not once per visible row/recomposition. */
+    class Availability(entries: List<DownloadEntry>) {
+        private data class Identity(val series: String, val episode: Boolean,
+                                    val season: Int, val number: Int, val url: String)
+        private fun identity(item: ContentItem) = Identity(item.continueWatchingKey,
+            item.isEpisode, item.season, item.episode, item.toJson().optString("url"))
+        private val saved = entries.asSequence().filter { it.isComplete }
+            .mapNotNull { content(it) }.map(::identity).groupBy { it.series }
+
+        fun contains(item: ContentItem): Boolean {
+            val target = identity(item)
+            return saved[target.series].orEmpty().any { candidate ->
+                !target.episode || candidate.episode &&
+                    if (candidate.season > 0 && candidate.number > 0 && target.season > 0 && target.number > 0)
+                        candidate.season == target.season && candidate.number == target.number
+                    else candidate.url.isNotBlank() && candidate.url == target.url
+            }
+        }
+    }
+
     fun content(entry: DownloadEntry): ContentItem? = runCatching {
         ContentItem.fromJson(JSONObject(entry.contentJson))
     }.getOrNull()

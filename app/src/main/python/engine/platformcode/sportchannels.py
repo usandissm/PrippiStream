@@ -30,7 +30,7 @@ import time
 try:
     from urllib.request import Request, urlopen
     from urllib.error import URLError, HTTPError
-    from urllib.parse import urlparse
+    from urllib.parse import urlparse, urlencode
     PY3 = True
 except ImportError:  # py2
     from urllib2 import Request, urlopen, URLError, HTTPError
@@ -1394,7 +1394,7 @@ def build_items(row):
     channel_rows = list(get_channels(row))
     if row in ('sky', 'sport'):
         from platformcode import live_catalog, live_channel_name
-        native = live_catalog.apply(channel_rows) if row_ready(row) else []
+        native = live_catalog.apply(channel_rows) if row_ready(row) and not live_catalog.has_current_catalog() else []
         remote = live_catalog.online_rows(row)
         aliases = {'skytg24': 'tg24', 'skymtv': 'mtv', 'daznmh': 'dazn', 'dazn_mh': 'dazn',
                    'skysportnba': 'skysportbasket', 'skyacisporttv': 'acisporttv',
@@ -1408,7 +1408,7 @@ def build_items(row):
                     # The bridge converts this canonical URI to files/pydata.
                     ch['logo'] = _poster(option)
                     break
-            ch['title'] = live_channel_name.channel_name(ch['title']) or ch['title']
+            ch['title'] = live_channel_name.display_name(ch['title'],row) or ch['title']
         channel_rows = ([ch for ch in remote if ch['kind'] != 'iptv_vm'] + native
                         + [ch for ch in remote if ch['kind'] == 'iptv_vm'])
     if not IPTV_LIVE_ENABLED:
@@ -1424,21 +1424,19 @@ def build_items(row):
         # catalog just like the merged SKY/SPORT rows.
         channel_rows += _parse_iptv_row(row)
     # Merge by visible title while preserving native ClearKey/Daddy priority.
-    seen = set()
     def _dedupe_key(ch):
-        if ch.get('par') == 'dazn_mh':
-            return 'dazn_mh'
         if row == 'sky':
             return _sky_canonical_title(ch.get('title', ''))
         if row == 'sport':
             return _sport_canonical_title(ch.get('title', ''))
         return str(ch.get('title', '')).casefold().strip()
-    channel_rows = [ch for ch in channel_rows
-                    if not (_dedupe_key(ch) in seen or seen.add(_dedupe_key(ch)))]
+    from platformcode.managed_live import group_rows
+    channel_rows = group_rows(channel_rows,_dedupe_key)
     if row == 'sky':
         channel_rows.sort(key=_sky_sort_key)
     elif row == 'sport':
-        channel_rows.sort(key=lambda ch: 0 if ch.get('par') == 'dazn_mh' else 1)
+        from platformcode.live_channel_name import sport_sort_key
+        channel_rows.sort(key=sport_sort_key)
     elif IPTV_LIVE_ENABLED and row == 'iptv_dazn':
         # I feed Champions vengono pubblicati in testa da alcune liste Peter
         # Pan; nella riga DAZN devono rimanere sempre in coda.
@@ -1470,6 +1468,7 @@ def build_items(row):
                 it.sport_validated_route = 'primary'
             it.sport_validated_code = ch.get('_validated_code', '')
             it.sport_source_code = ch.get('source_code', '')
+            it.sport_alternates = ch.get('_alternates', [])
             items.append(it)
         except Exception as exc:
             logger.error('[Sport] build_items %s: %s' % (ch.get('title'), str(exc)))
@@ -1539,11 +1538,18 @@ def resolve_sky(channel_id):
 
 
 def resolve_freeshot(code, quiet=False):
-    """Return an HLS m3u8 URL for a freeshot channel, or None.
-    Goes through cloudscraper (popcdn.day is behind a Cloudflare challenge)."""
-    page = _cf_get("https://popcdn.day/player/" + code,
-                   headers={'User-Agent': _NOWTV_UA, 'Referer': _FREESHOT_REFERER},
-                   timeout=10, quiet=quiet)
+    """Resolve the current SKY (m3u8) player with a fresh playback token."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',str(code or '')):
+        return None
+    from platformcode import live_profiles
+    remote=live_profiles.profile('freeshot')
+    if remote:
+        page=_http_get(live_profiles.address(remote['player'],code),headers=live_profiles.headers(remote),timeout=8,quiet=quiet)
+        token=re.search(r'currentToken:\s*"([^"\r\n]+)"',page or '')
+        return live_profiles.address(remote['stream'],code,token[1]) if token else None
+    page = _http_get("https://wideiptv.top/player/" + code,
+                     headers={'User-Agent': _NOWTV_UA, 'Referer': _FREESHOT_REFERER},
+                     timeout=10, quiet=quiet)
     if not page:
         return None
     m = re.search(r'currentToken:\s*"(.*?)"', page)
@@ -1551,7 +1557,7 @@ def resolve_freeshot(code, quiet=False):
         (logger.debug if quiet else logger.error)(
             '[Sport] resolve_freeshot %s: no token' % code)
         return None
-    return "https://lovely.lovetier.bz/%s/tracks-v1a1/mono.m3u8?token=%s" % (code, m.group(1))
+    return "https://cdn.hdm1.net/%s/tracks-v1a1/mono.m3u8?%s" % (code, urlencode({'token':m.group(1)}))
 
 
 def resolve_daddycode(code):
@@ -1847,6 +1853,13 @@ def _hls_listitem(url, title, art, referer=None):
     # (channel resolves + the verify=False probe passes, but won't PLAY). The probe and
     # _clearkey_listitem already disable verification — match that here.
     hdr = 'User-Agent=%s' % _NOWTV_UA
+    from platformcode import live_profiles
+    remote=live_profiles.profile('freeshot')
+    if remote and urlparse(url).hostname == urlparse(remote['stream']).hostname:
+        hdr=urlencode(live_profiles.headers(remote))
+        referer=None
+    if not remote and urlparse(url).hostname == 'cdn.hdm1.net':
+        referer = 'https://wideiptv.top/'
     if referer:
         hdr += '&Referer=%s&Origin=%s' % (referer, referer.rstrip('/'))
     hdr += '&verifypeer=false'
@@ -1935,6 +1948,10 @@ def resolve_listitem(item):
         li.setArt(art)
         return li
 
+    if kind == 'managed':
+        from platformcode import managed_live
+        return managed_live.listitem(par,title,art)
+
     if kind == 'mediahosting':
         from platformcode import mediahosting
         return mediahosting.listitem(getattr(item, 'sport_source_code', '') or
@@ -1992,6 +2009,8 @@ def resolve_validated_listitem(item):
     art = {'thumb': item.thumbnail or '', 'icon': item.thumbnail or '',
            'poster': item.thumbnail or '', 'fanart': item.fanart or ''}
 
+    if route == 'managed':
+        return resolve_listitem(item)
     if route == 'mediahosting':
         from platformcode import mediahosting
         return mediahosting.listitem(code or getattr(item, 'sport_source_code', ''), title, art)
@@ -2003,7 +2022,7 @@ def resolve_validated_listitem(item):
         url = resolve_freeshot(code or getattr(item, 'sport_fs', None) or par)
         return (_hls_listitem(url, title, art, referer=_FREESHOT_REFERER)
                 if url else None)
-    if route == 'daddy':
+    if route in ('daddy','dedi'):
         res = resolve_daddy(code or par)
         return _hls_listitem(res[0], title, art, referer=res[1]) if res else None
     if route == 'primary':

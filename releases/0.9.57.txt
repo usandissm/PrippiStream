@@ -1,0 +1,8 @@
+• Migliorata la fluidità delle schede di film, stagioni ed episodi.
+• Apertura più rapida dei Download e riuso dei dati già caricati.
+• Corrette le indicazioni di disponibilità offline degli episodi.
+• Conservate stagione selezionata e posizione di scorrimento durante la navigazione.
+• Migliorati caricamento, aggiornamento delle sorgenti e cambio dei canali Live.
+• Correzioni di stabilità e prestazioni su telefono, tablet e TV.
+
+I download esistenti e i progressi di visione vengono mantenuti. L'accesso Live già associato al dispositivo resta valido.

@@ -16,7 +16,9 @@ view_model = read("app/src/main/java/com/prippi/stream/MainViewModel.kt")
 show_downloads = view_model.split("fun showDownloads()", 1)[1].split(
     "fun refreshDownloads", 1
 )[0]
-assert "repository.downloads()" in show_downloads
+assert "DownloadLibrary.peek()" in show_downloads
+assert "refreshDownloads()" in show_downloads
+assert "withContext" not in show_downloads  # navigation must not wait for disk/Python
 assert "resumeInterrupted" not in show_downloads
 
 main = read("app/src/main/java/com/prippi/stream/MainActivity.kt")
@@ -90,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 108' in gradle
-assert 'versionName = "0.9.53"' in gradle
+assert 'versionCode = 112' in gradle
+assert 'versionName = "0.9.57"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle

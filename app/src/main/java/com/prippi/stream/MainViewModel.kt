@@ -34,6 +34,7 @@ data class AppUiState(
     val settings: List<SettingCategory> = emptyList(),
     val settingsChannel: String = "",
     val downloads: List<DownloadEntry> = emptyList(),
+    val downloadsLoading: Boolean = false,
     val liveReloading: Boolean = false,
     val profileName: String = "",
     val profileStatus: String = "Solo questo dispositivo",
@@ -83,6 +84,14 @@ class MainViewModel(
     private var engineReady = false
     private val engineReadySignal = CompletableDeferred<Unit>()
     private var profileLoop: Job? = null
+    private var downloadRefreshJob: Job? = null
+    private var activeDetailKey = ""
+    private data class DetailSnapshot(val item: ContentItem, val episodes: List<ContentItem>,
+        val overview: String, var season: Int, val loadedAt: Long)
+    private val detailSnapshots = object : LinkedHashMap<String, DetailSnapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DetailSnapshot>?) = size > 12
+    }
+    private fun detailKey(item: ContentItem) = item.stableKey + "|" + item.toJson().optString("url")
 
     private fun startProfileLoop() {
         if (profileLoop?.isActive == true) return
@@ -164,6 +173,9 @@ class MainViewModel(
                 append(row.id)
                 row.items.forEach { item ->
                     append(':').append(item.stableKey)
+                    // A dashboard update can replace source/alternatives while
+                    // keeping the same visible title, poster and programme.
+                    append(':').append(item.rawJson.hashCode())
                     append(':').append(item.title.hashCode())
                     append(':').append(item.plot.hashCode())
                     append(':').append(item.posterUrl.hashCode())
@@ -537,26 +549,38 @@ class MainViewModel(
         )
     }
 
-    fun showDownloads() = runTask {
+    fun showDownloads() {
         // Questa pagina è una vista: il ripristino appartiene esclusivamente al
         // lifecycle del servizio e non deve mai mutare o riaccodare la coda.
-        val downloads = withContext(Dispatchers.IO) { repository.downloads() }
+        foregroundTaskJob?.cancel()
+        foregroundTaskGeneration++
+        val snapshot = DownloadLibrary.peek()
         state = state.copy(
             page = AppPage.DOWNLOADS,
-            downloads = downloads,
+            downloads = snapshot ?: state.downloads,
+            downloadsLoading = snapshot == null && state.downloads.isEmpty(),
             selectedItem = null,
             pageTitle = "I miei download",
+            loading = false,
+            error = null,
         )
+        refreshDownloads()
     }
 
     fun refreshDownloads() {
         if (state.page !in setOf(AppPage.DOWNLOADS, AppPage.DETAIL)) return
-        viewModelScope.launch {
+        if (downloadRefreshJob?.isActive == true) return
+        downloadRefreshJob = viewModelScope.launch {
             try {
+                engineReadySignal.await()
                 val downloads = withContext(Dispatchers.IO) { repository.downloads() }
                 if (state.page in setOf(AppPage.DOWNLOADS, AppPage.DETAIL)) state = state.copy(downloads = downloads)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 android.util.Log.e("Prippi", "aggiornamento download", error)
+            } finally {
+                state = state.copy(downloadsLoading = false)
             }
         }
     }
@@ -781,6 +805,13 @@ class MainViewModel(
     fun openHomeItem(item: ContentItem) = showDetail(item)
 
     fun showDetail(item: ContentItem) {
+        foregroundTaskJob?.cancel()
+        foregroundTaskGeneration++
+        val cacheKey = detailKey(item)
+        activeDetailKey = cacheKey
+        val cached = detailSnapshots[cacheKey]
+        val cacheAge = cached?.let { android.os.SystemClock.elapsedRealtime() - it.loadedAt } ?: Long.MAX_VALUE
+        val usable = cached?.takeIf { cacheAge < 30 * 60_000 }
         val sourcePage = if (state.page == AppPage.DETAIL) state.returnPage else state.page
         val saved = progressStore.find(item)
         val savedItem = saved?.contentItem()
@@ -788,11 +819,12 @@ class MainViewModel(
         state = state.copy(
             page = AppPage.DETAIL,
             returnPage = sourcePage,
-            selectedItem = enriched,
+            selectedItem = usable?.item?.withProgress(enriched.progressMs, enriched.durationMs) ?: enriched,
             selectedProgressItem = savedItem,
-            detailOverview = enriched.plot,
-            episodes = emptyList(),
-            selectedSeason = 0,
+            detailOverview = usable?.overview ?: enriched.plot,
+            episodes = usable?.episodes?.let(::applyStoredProgress).orEmpty(),
+            selectedSeason = usable?.season ?: 0,
+            loading = false,
             pageTitle = enriched.title,
             returnTitle = if (state.page == AppPage.DETAIL) state.returnTitle else state.pageTitle,
             error = null,
@@ -806,6 +838,7 @@ class MainViewModel(
                 selectedSeason = item.season.takeIf { it > 0 } ?: 1)
             return
         }
+        if (usable != null && cacheAge < 5 * 60_000) return
         runTask {
             val detailed = withContext(Dispatchers.IO) {
                 runCatching { repository.detailMetadata(enriched) }
@@ -829,22 +862,29 @@ class MainViewModel(
             } else {
                 null to emptyList()
             }
-            val withProgress = applyStoredProgress(episodes)
+            // A transient refresh failure must not erase an already loaded list.
+            val retainedEpisodes = episodes.ifEmpty { usable?.episodes.orEmpty() }
+            val withProgress = applyStoredProgress(retainedEpisodes)
+            val season = state.selectedSeason.takeIf { it > 0 } ?: usable?.season ?: detailed.season.takeIf { it > 0 }
+                ?: saved?.contentItem()?.season?.takeIf { it > 0 }
+                ?: withProgress.firstOrNull()?.season?.takeIf { it > 0 } ?: 1
+            val overview = detailed.plot.takeIf { it.isNotBlank() }
+                ?: parent?.plot?.takeIf { it.isNotBlank() } ?: state.detailOverview
             state = state.copy(
                 selectedItem = detailed,
                 episodes = withProgress,
-                detailOverview = detailed.plot.takeIf { it.isNotBlank() }
-                    ?: parent?.plot?.takeIf { it.isNotBlank() }
-                    ?: state.detailOverview,
-                selectedSeason = detailed.season.takeIf { it > 0 }
-                    ?: saved?.contentItem()?.season?.takeIf { it > 0 }
-                    ?: withProgress.firstOrNull()?.season?.takeIf { it > 0 }
-                    ?: 1,
+                detailOverview = overview,
+                selectedSeason = season,
             )
+            if (!needsEpisodes || episodes.isNotEmpty()) detailSnapshots[cacheKey] = DetailSnapshot(
+                detailed, episodes, overview, season, android.os.SystemClock.elapsedRealtime())
         }
     }
 
-    fun selectSeason(season: Int) { state = state.copy(selectedSeason = season) }
+    fun selectSeason(season: Int) {
+        detailSnapshots[activeDetailKey]?.season = season
+        state = state.copy(selectedSeason = season)
+    }
 
     fun play(
         item: ContentItem,

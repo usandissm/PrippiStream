@@ -534,12 +534,20 @@ def _live_listitem_payload(item, li):
 
 
 def resolve_live_attempt(item_dict, attempt=0):
-    """Legacy IPTV retry entry point, deliberately disabled.
-
-    Kept only so an already-open client cannot crash after upgrading; no IPTV
-    source is loaded or contacted by current builds.
-    """
-    raise RuntimeError('Questa fonte Live non è più disponibile')
+    """Return the next resolvable alternative from the entitled channel card."""
+    from platformcode import managed_live, sportchannels
+    item = _to_item(item_dict or {})
+    for number, alternate in managed_live.alternatives(item,max(1,int(attempt or 1))-1):
+        li = sportchannels.resolve_validated_listitem(alternate)
+        if li is None and getattr(alternate,'sport_kind','') != 'managed':
+            li = sportchannels.resolve_listitem(alternate)
+        if li is not None:
+            payload = _live_listitem_payload(alternate,li)
+            if not payload.get('url'):
+                continue
+            payload['live_source_index'] = number
+            return payload
+    raise RuntimeError('Nessuna sorgente alternativa disponibile')
 
 
 def resolve(item_dict):
@@ -577,10 +585,10 @@ def resolve(item_dict):
             bool((item_dict or {}).get('_app_live'))):
         from platformcode import sportchannels
         li = sportchannels.resolve_validated_listitem(item)
-        if li is None:
+        if li is None and getattr(item,'sport_kind','') != 'managed':
             li = sportchannels.resolve_listitem(item)
         if li is None:
-            raise RuntimeError('Diretta non disponibile')
+            return resolve_live_attempt(item_dict,1)
         return _live_listitem_payload(item, li)
     url = getattr(item, 'url', '') or ''
     source_url = url
@@ -977,6 +985,10 @@ def _refresh_live_background():
 
     def refresh_one(row_key):
         try:
+            from platformcode import live_catalog
+            if row_key in ('sky','sport') and live_catalog.has_current_catalog():
+                logger.info('[bridge] live %s: uso catalogo VM, probe legacy saltati' % row_key)
+                return
             fresh = sportchannels._PARSERS[row_key]()
             if fresh is not None:
                 sportchannels._mem_cache[row_key]['data'] = fresh
@@ -991,6 +1003,15 @@ def _refresh_live_background():
             logger.error('[bridge] live refresh %s: %s' % (row_key, exc))
 
     try:
+        from platformcode import live_catalog
+        live_catalog.start_refresh()
+        deadline=time.monotonic()+3.5
+        while time.monotonic()<deadline:
+            with live_catalog.LOCK:
+                loading=live_catalog.STATE['loading']
+            if not loading or live_catalog.has_current_catalog():
+                break
+            time.sleep(0.05)
         sportchannels.reset_state()
         # Native TV does not need to queue behind the SKY/SPORT probes.
         row_keys = ('tv', 'sky', 'sport')
@@ -1715,13 +1736,28 @@ def downloads_list():
     """Stato persistente della stessa coda download usata dall'addon 2.0."""
     init()
     from platformcode import downloads_db
-    downloads_db.repair_completed()
     return [dict(_jsonable(entry), content_item=_download_content(entry),
                  offline_available=entry.get('status') == 'done' and downloads_db._has_playable_file(entry))
             for entry in downloads_db.get_all()]
 
 
+_DOWNLOAD_CONTENT_CACHE = {}
+_DOWNLOAD_CONTENT_LOCK = threading.Lock()
+
+
 def _download_content(entry):
+    # Progress changes often; provider metadata does not. Bound both count and
+    # payload size, and key by the exact metadata so queue/identity edits invalidate.
+    item_url = entry.get('item_url') or ''
+    if item_url and len(item_url) <= 256 * 1024:
+        with _DOWNLOAD_CONTENT_LOCK:
+            cached = _DOWNLOAD_CONTENT_CACHE.get(item_url)
+            if cached is not None:
+                return dict(cached)
+    return _decode_download_content(entry)
+
+
+def _decode_download_content(entry):
     """Recover the ORIGINAL provider identity, never the temporary loopback URL."""
     from core.item import Item
     try:
@@ -1730,7 +1766,15 @@ def _download_content(entry):
             for key in ('_app_media_url', '_app_media_headers', '_app_subtitle_urls',
                         '_app_sc_access_download', '_app_sc_download_height', '_app_media_prepared_at'):
                 item.__dict__.pop(key, None)
-            return _from_item(item)
+            result = _from_item(item)
+            item_url = entry['item_url']
+            if len(item_url) <= 256 * 1024:
+                with _DOWNLOAD_CONTENT_LOCK:
+                    while _DOWNLOAD_CONTENT_CACHE and (len(_DOWNLOAD_CONTENT_CACHE) >= 16 or
+                            sum(map(len, _DOWNLOAD_CONTENT_CACHE)) + len(item_url) > 2 * 1024 * 1024):
+                        _DOWNLOAD_CONTENT_CACHE.pop(next(iter(_DOWNLOAD_CONTENT_CACHE)))
+                    _DOWNLOAD_CONTENT_CACHE[item_url] = result
+            return dict(result)
     except Exception:
         pass
     # Older entries without an Item remain playable and keep their own progress.

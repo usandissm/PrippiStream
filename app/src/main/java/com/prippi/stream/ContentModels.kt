@@ -347,6 +347,7 @@ data class PlaybackRequest(
     val fallbackEnabled: Boolean = true,
     val liveTimeshiftEnabled: Boolean = false,
     val scFreeFallbackJson: String = "",
+    val liveSourceIndex: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("url", url)
@@ -367,6 +368,7 @@ data class PlaybackRequest(
         put("fallback_enabled", fallbackEnabled)
         put("live_timeshift_enabled", liveTimeshiftEnabled)
         if (scFreeFallbackJson.isNotBlank()) put("sc_free_fallback_json", scFreeFallbackJson)
+        if (liveSourceIndex > 0) put("live_source_index", liveSourceIndex)
     }
 
     companion object {
@@ -391,6 +393,7 @@ data class PlaybackRequest(
             fallbackEnabled = json.optBoolean("fallback_enabled", true),
             liveTimeshiftEnabled = json.optBoolean("live_timeshift_enabled", false),
             scFreeFallbackJson = json.optString("sc_free_fallback_json"),
+            liveSourceIndex = json.optInt("live_source_index").coerceIn(0, 4),
         )
 
         private fun parseSubtitleUrls(raw: Any?): List<String> {
