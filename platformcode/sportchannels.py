@@ -1458,7 +1458,6 @@ def build_items(row):
                     and not (ch.get('kind') == 'iptv_vm'
                              and iptv_hidden_on_device(ch.get('title')))]
     # Merge by visible title while preserving native ClearKey/Daddy priority.
-    seen = set()
     def _dedupe_key(ch):
         if ch.get('par') == 'dazn_mh':
             return 'dazn_mh'
@@ -1467,8 +1466,8 @@ def build_items(row):
         if row == 'sport':
             return _sport_canonical_title(ch.get('title', ''))
         return str(ch.get('title', '')).casefold().strip()
-    channel_rows = [ch for ch in channel_rows
-                    if not (_dedupe_key(ch) in seen or seen.add(_dedupe_key(ch)))]
+    from platformcode.managed_live import group_rows
+    channel_rows = group_rows(channel_rows,_dedupe_key)
     if row == 'sky':
         channel_rows.sort(key=_sky_sort_key)
     elif row == 'sport':
@@ -1506,6 +1505,7 @@ def build_items(row):
                 it.sport_validated_route = 'primary'
             it.sport_validated_code = ch.get('_validated_code', '')
             it.sport_source_code = ch.get('source_code', '')
+            it.sport_alternates = ch.get('_alternates', [])
             items.append(it)
         except Exception as exc:
             logger.error('[Sport] build_items %s: %s' % (ch.get('title'), str(exc)))
@@ -1578,6 +1578,12 @@ def resolve_freeshot(code, quiet=False):
     """Resolve a SKY 2 channel with a fresh grant from its current player."""
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', str(code or '')):
         return None
+    from platformcode import live_profiles
+    remote=live_profiles.profile('freeshot')
+    if remote:
+        page=_http_get(live_profiles.address(remote['player'],code),headers=live_profiles.headers(remote),timeout=8,quiet=quiet)
+        token=re.search(r'currentToken:\s*"([^"\r\n]+)"',page or '')
+        return live_profiles.address(remote['stream'],code,token[1]) if token else None
     headers = {'User-Agent': _NOWTV_UA, 'Referer': _FREESHOT_REFERER}
     try:
         with urlopen(Request('https://wideiptv.top/player/' + code,
@@ -1592,7 +1598,7 @@ def resolve_freeshot(code, quiet=False):
         (logger.debug if quiet else logger.error)(
             '[Sport] resolve_freeshot %s: no token' % code)
         return None
-    return 'https://ds169.bluetier.top/%s/tracks-v1a1/mono.m3u8?%s' % (
+    return 'https://cdn.hdm1.net/%s/tracks-v1a1/mono.m3u8?%s' % (
         code, urlencode({'token': m.group(1)}))
 
 
@@ -1737,33 +1743,10 @@ def _daddy_get(url, referer=None, timeout=12):
 
 
 def resolve_daddy(code):
-    """Resolve a DaddyLive premium id to (m3u8_url, referer), or None.
-    stream-<id>.php → player iframe → window.atob('<b64>') = signed m3u8."""
-    base = _daddy_domain()
-    page = _daddy_get(base + "/stream/stream-%s.php" % code, referer=base + "/")
-    if not page:
-        return None
-    m = re.search(r'<iframe[^>]*src="([^"]+)"', page)
-    if not m:
-        logger.debug('[Sport] daddy %s: no player iframe' % code)
-        return None
-    player = m.group(1)
-    ph = '%s://%s' % (urlparse(player).scheme, urlparse(player).netloc)
-    p2 = _daddy_get(player, referer=base + "/")
-    if not p2:
-        return None
-    mb = re.search(r"atob\('([^']+)'\)", p2) or re.search(r'atob\("([^"]+)"\)', p2)
-    if not mb:
-        logger.debug('[Sport] daddy %s: no atob() in player' % code)
-        return None
-    import base64
-    try:
-        url = base64.b64decode(mb.group(1)).decode('utf-8')
-    except Exception:
-        return None
-    if 'http' not in url:
-        return None
-    return url, ph + "/"
+    """Use the same bounded resolver as the VM, but obtain tokens on this device."""
+    from platformcode import daddy_resolver
+    value = daddy_resolver.resolve(code)
+    return (value[0], value[1].get('Referer', ''), value[1]) if value else None
 
 
 def _daddy_ok(code):
@@ -1816,7 +1799,7 @@ def _daddy_fallback_listitem(par, title, art):
     logger.info('[Sport] %s → DaddyLive fallback %s' % (par, dcode))
     res = resolve_daddy(dcode)
     if res:
-        return _hls_listitem(res[0], title, art, referer=res[1])
+        return _hls_listitem(res[0], title, art, referer=res[1], headers=res[2] if len(res) > 2 else None)
     return None
 
 
@@ -1857,7 +1840,7 @@ def daddy_ff_listitem(item):
     art = {'thumb': item.thumbnail or '', 'icon': item.thumbnail or '',
            'poster': item.thumbnail or '', 'fanart': item.fanart or ''}
     logger.info('[Sport] %s → DaddyLive via ffmpegdirect' % par)
-    return _ffmpeg_listitem(res[0], title, art, referer=res[1])
+    return _ffmpeg_listitem(res[0], title, art, referer=res[1], headers=res[2] if len(res) > 2 else None)
 
 
 # ── playable ListItem construction ───────────────────────────────────────────
@@ -1876,7 +1859,7 @@ def _clearkey_listitem(manifest, kid, key, title, art):
     return li
 
 
-def _hls_listitem(url, title, art, referer=None):
+def _hls_listitem(url, title, art, referer=None, headers=None):
     li = xbmcgui.ListItem(path=url, offscreen=True)
     li.setLabel(title)
     li.setContentLookup(False)
@@ -1889,8 +1872,17 @@ def _hls_listitem(url, title, art, referer=None):
     # (channel resolves + the verify=False probe passes, but won't PLAY). The probe and
     # _clearkey_listitem already disable verification — match that here.
     hdr = 'User-Agent=%s' % _NOWTV_UA
+    from platformcode import live_profiles
+    remote=live_profiles.profile('freeshot')
+    if remote and urlparse(url).hostname == urlparse(remote['stream']).hostname:
+        hdr=urlencode(live_profiles.headers(remote))
+        referer=None
+    if not remote and urlparse(url).hostname == 'cdn.hdm1.net':
+        referer = 'https://wideiptv.top/'
     if referer:
         hdr += '&Referer=%s&Origin=%s' % (referer, referer.rstrip('/'))
+    if headers:
+        hdr = urlencode(headers)
     hdr += '&verifypeer=false'
     li.setProperty("inputstream.adaptive.stream_headers", hdr)
     li.setProperty("inputstream.adaptive.manifest_headers", hdr)
@@ -1899,13 +1891,15 @@ def _hls_listitem(url, title, art, referer=None):
     return li
 
 
-def _ffmpeg_listitem(url, title, art, referer=None):
+def _ffmpeg_listitem(url, title, art, referer=None, headers=None):
     """Live HLS via inputstream.ffmpegdirect — ffmpeg's demuxer handles muxed-TS
     streams whose H.264 extradata inputstream.adaptive can't recover.  Headers go
     on the URL pipe (ffmpegdirect forwards them to ffmpeg)."""
     hdr = 'User-Agent=%s' % _NOWTV_UA
     if referer:
         hdr += '&Referer=%s&Origin=%s' % (referer, referer.rstrip('/'))
+    if headers:
+        hdr = urlencode(headers)
     li = xbmcgui.ListItem(path=url + '|' + hdr, offscreen=True)
     li.setLabel(title)
     li.setContentLookup(False)
@@ -1987,6 +1981,10 @@ def resolve_listitem(item):
     if kind == 'iptv_vm':
         return vm_iptv_listitem(item)
 
+    if kind == 'managed':
+        from platformcode import managed_live
+        return managed_live.listitem(par,title,art)
+
     if kind == 'mediahosting':
         from platformcode import mediahosting
         return mediahosting.listitem(getattr(item, 'sport_source_code', '') or
@@ -1995,7 +1993,7 @@ def resolve_listitem(item):
     if kind == 'daddy':
         res = resolve_daddy(par)
         if res:
-            return _hls_listitem(res[0], title, art, referer=res[1])
+            return _hls_listitem(res[0], title, art, referer=res[1], headers=res[2] if len(res) > 2 else None)
         return None
 
     if kind == 'sky':
@@ -2044,6 +2042,8 @@ def resolve_validated_listitem(item):
     art = {'thumb': item.thumbnail or '', 'icon': item.thumbnail or '',
            'poster': item.thumbnail or '', 'fanart': item.fanart or ''}
 
+    if route == 'managed':
+        return resolve_listitem(item)
     if route == 'mediahosting':
         from platformcode import mediahosting
         return mediahosting.listitem(code or getattr(item, 'sport_source_code', ''), title, art)
@@ -2057,7 +2057,7 @@ def resolve_validated_listitem(item):
                 if url else None)
     if route == 'daddy':
         res = resolve_daddy(code or par)
-        return _hls_listitem(res[0], title, art, referer=res[1]) if res else None
+        return _hls_listitem(res[0], title, art, referer=res[1], headers=res[2] if len(res) > 2 else None) if res else None
     if route == 'primary':
         return resolve_listitem(item)
     logger.info('[Sport] %s senza sorgente validata: rifiutato' % par)

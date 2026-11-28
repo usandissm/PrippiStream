@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {timingSafeEqual} from 'node:crypto';
-import worker, {LiveCatalog} from './worker.mjs';
+import worker, {LiveCatalog, validate} from './worker.mjs';
 
 crypto.subtle.timingSafeEqual ??= (a,b) => timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
@@ -67,4 +67,22 @@ test('internal lookups cannot be called by external clients and enrollment is ra
   assert.equal((await call(req,'D'.repeat(43),{label:'Tablet'})).status,429);
   assert.equal((await call('/v1/devices/check','A'.repeat(43))).status,404);
   assert.equal((await call(req,'E'.repeat(43),{label:'https://example.test'})).status,400);
+});
+
+test('managed discoveries publish an opaque id, not the address', () => {
+  const id = 'disc_' + 'a'.repeat(64);
+  const row = {id, title:'Example', route:'managed', code:id, group:'sky'};
+  const payload = {version:1, rules:{}, channels:[{...row, url:'https://private.test/live.m3u8'}]};
+  assert.deepEqual(validate(payload), {version:1,rules:{},channels:[row]});
+  assert.equal(validate({...payload,channels:[{...row,code:'https://private.test/live.m3u8'}]}), null);
+  assert.equal(validate({...payload,channels:[{...row,id:'ordinary',code:'ordinary'}]}), null);
+});
+
+test('declarative profiles allow endpoint rotation but not code or unsafe headers', () => {
+  const base={version:1,rules:{},channels:[]};
+  const profile={stream:'https://media.example.test/stream/{code}/index.m3u8',referer:'https://player.example.test/'};
+  assert.equal(validate({...base,resolvers:{mediahosting:profile}}).resolvers.mediahosting.stream,profile.stream);
+  assert.equal(validate({...base,resolvers:{mediahosting:{...profile,stream:'http://127.0.0.1/private'}}}),null);
+  assert.equal(validate({...base,resolvers:{mediahosting:{...profile,user_agent:'x\r\nAuthorization: secret'}}}),null);
+  assert.equal(validate({...base,resolvers:{javascript:profile}}),null);
 });
