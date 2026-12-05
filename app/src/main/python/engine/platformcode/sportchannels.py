@@ -1391,10 +1391,9 @@ def build_items(row):
     sport_* payload used by the home's click handler to play them directly.
     infoLabels['_enr']=1 makes the home's TMDB-enrichment loops skip them."""
     items = []
-    channel_rows = list(get_channels(row))
+    channel_rows = [] if row in ('sky', 'sport') else list(get_channels(row))
     if row in ('sky', 'sport'):
         from platformcode import live_catalog, live_channel_name
-        native = live_catalog.apply(channel_rows) if row_ready(row) and not live_catalog.has_current_catalog() else []
         remote = live_catalog.online_rows(row)
         aliases = {'skytg24': 'tg24', 'skymtv': 'mtv', 'daznmh': 'dazn', 'dazn_mh': 'dazn',
                    'skysportnba': 'skysportbasket', 'skyacisporttv': 'acisporttv',
@@ -1409,7 +1408,7 @@ def build_items(row):
                     ch['logo'] = _poster(option)
                     break
             ch['title'] = live_channel_name.display_name(ch['title'],row) or ch['title']
-        channel_rows = ([ch for ch in remote if ch['kind'] != 'iptv_vm'] + native
+        channel_rows = ([ch for ch in remote if ch['kind'] != 'iptv_vm']
                         + [ch for ch in remote if ch['kind'] == 'iptv_vm'])
     if not IPTV_LIVE_ENABLED:
         channel_rows = [ch for ch in channel_rows if ch.get('kind') not in ('iptv', 'iptvorg')]

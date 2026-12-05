@@ -1042,10 +1042,6 @@ def _refresh_live_background():
 
     def refresh_one(row_key):
         try:
-            from platformcode import live_catalog
-            if row_key in ('sky','sport') and live_catalog.has_current_catalog():
-                logger.info('[bridge] live %s: uso catalogo VM, probe legacy saltati' % row_key)
-                return
             fresh = sportchannels._PARSERS[row_key]()
             if fresh is not None:
                 sportchannels._mem_cache[row_key]['data'] = fresh
@@ -1062,16 +1058,9 @@ def _refresh_live_background():
     try:
         from platformcode import live_catalog
         live_catalog.start_refresh()
-        deadline=time.monotonic()+3.5
-        while time.monotonic()<deadline:
-            with live_catalog.LOCK:
-                loading=live_catalog.STATE['loading']
-            if not loading or live_catalog.has_current_catalog():
-                break
-            time.sleep(0.05)
         sportchannels.reset_state()
         # Native TV does not need to queue behind the SKY/SPORT probes.
-        row_keys = ('tv', 'sky', 'sport')
+        row_keys = ('tv',)  # SKY and Sport are validated and published by the VM.
         if _APP_LOW_POWER:
             # Sulle box economiche tre parser/probe contemporanei contendono
             # CPU, rete e memoria proprio mentre la Home deve restare fluida.
@@ -1106,9 +1095,6 @@ def live_rows():
     rows = []
     built_rows = [(key, sportchannels.build_items(key) or [])
                   for key in ('sky', 'sport')]
-    from platformcode.live_iptv_direct_local import start_row_probe
-    start_row_probe(getattr(item, 'sport_par', '') for _, items in built_rows for item in items
-                    if getattr(item, 'sport_kind', '') == 'iptv_vm')
     try:
         from platformcode import appevents
         appevents.start_refresh()
@@ -1241,20 +1227,13 @@ def fhd_for_4k(item_dict):
 
 
 def global_search(text, timeout=18):
-    """Ricerca globale headless con le stesse regole di PrippiSearchWindow.
-
-    StreamingCommunity viene risolto per primo; i provider successivi non sono
-    hard-coded, ma arrivano dagli stessi flag ``include_in_global_search`` usati
-    dall'addon. Filtri, cache, classificazione e priorita' di deduplica chiamano
-    direttamente gli helper del data-layer di ``platformcode.prippihome``.
-    """
+    """Ricerca SC e cataloghi ufficiali, con priorità a SC sui duplicati."""
     init()
     import re
     import time
     from concurrent.futures import ThreadPoolExecutor, wait
     from core.item import Item
-    from platformcode import logger, prippihome, deviceprofile
-    import channelselector
+    from platformcode import logger, prippihome
 
     query = str(text or '').strip()
     if not query:
@@ -1265,7 +1244,7 @@ def global_search(text, timeout=18):
     # Condivide anche la cache finale dell'addon: stessi payload e stessa TTL.
     cache_hit, cached = prippihome._search_final_cache_get(query)
     if cache_hit and cached and all(
-            getattr(item, '_app_search_bridge_version', 0) == 4 for item in cached):
+            getattr(item, '_app_search_bridge_version', 0) == 5 for item in cached):
         return _items_to_list(cached)[:120]
 
     def valid_thumb(item):
@@ -1280,9 +1259,21 @@ def global_search(text, timeout=18):
             item.channel = source
         return item
 
-    # 1) StreamingCommunity, come nell'addon, prima degli altri provider.
+    # Start the official catalogues before SC artwork enrichment spends the budget.
+    channels = ('raiplay', 'mediasetplay', 'la7')
+    def fetch_official(channel_id):
+        module = __import__('channels.%s' % channel_id, fromlist=[channel_id])
+        hit, raw = prippihome._search_provider_cache_get(channel_id, query)
+        if not hit or not raw:
+            raw = list(module.search(Item(channel=channel_id), query) or [])
+            if raw:
+                prippihome._search_provider_cache_put(channel_id, query, raw)
+        return raw
+    pool = ThreadPoolExecutor(max_workers=3)
+    official = {channel: pool.submit(fetch_official, channel) for channel in channels}
+
+    # SC retains priority in the merged results.
     sc_items = []
-    sc_tmdb_ids = set()
     try:
         hit, raw = prippihome._search_provider_cache_get('streamingcommunity', query)
         if not hit:
@@ -1308,27 +1299,10 @@ def global_search(text, timeout=18):
                 prippihome._search_provider_cache_put('streamingcommunity', query, raw)
         sc_items = [mark(item, 'streamingcommunity') for item in raw
                     if valid_thumb(item) and not prippihome._is_pagination_item(item)]
-        for item in sc_items:
-            info = getattr(item, 'infoLabels', None) or {}
-            tmdb = info.get('tmdb_id') or info.get('tmdb')
-            if tmdb:
-                sc_tmdb_ids.add(str(tmdb))
     except Exception as exc:
         logger.error('[bridge] global search streamingcommunity: %s' % str(exc)[:160])
 
     # Stessa scoperta dinamica dell'addon (attivo, abilitato, lingua e flag JSON).
-    channels = []
-    try:
-        from core import channeltools
-        for channel_item in channelselector.filterchannels('all'):
-            channel_id = channel_item.channel
-            if channel_id not in ('raiplay', 'mediasetplay', 'la7'):
-                continue
-            params = channeltools.get_channel_parameters(channel_id)
-            if params.get('active', False) and params.get('include_in_global_search', False):
-                channels.append(channel_id)
-    except Exception as exc:
-        logger.error('[bridge] global search channel discovery: %s' % str(exc)[:160])
 
     article_re = re.compile(r'^(il |la |lo |i |le |gli |l |un |una |uno |the |a |an )')
     q_norm = re.sub(r'[^a-z0-9 ]', '', query_clean).strip()
@@ -1370,14 +1344,7 @@ def global_search(text, timeout=18):
 
     def run(channel_id):
         try:
-            module = __import__('channels.%s' % channel_id, fromlist=[channel_id])
-            fn = getattr(module, 'search', None)
-            if not callable(fn):
-                return []
-            hit, raw = prippihome._search_provider_cache_get(channel_id, query)
-            if not hit:
-                raw = list(fn(Item(channel=channel_id), query) or [])
-                prippihome._search_provider_cache_put(channel_id, query, raw)
+            raw = official[channel_id].result()
             anime_channel = prippihome._channel_is_anime(channel_id)
             result = []
             for item in raw:
@@ -1385,8 +1352,6 @@ def global_search(text, timeout=18):
                     continue
                 info = getattr(item, 'infoLabels', None) or {}
                 tmdb = info.get('tmdb_id') or info.get('tmdb')
-                if tmdb and str(tmdb) in sc_tmdb_ids:
-                    continue
                 raw_title = re.sub(r'\[/?[A-Za-z][^\]]*\]', '',
                                    (item.fulltitle or item.title or '')).strip().lower()
                 normalized = re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9 ]', '', raw_title)).strip()
@@ -1402,16 +1367,13 @@ def global_search(text, timeout=18):
     others = []
     remaining = max(0.1, deadline - time.monotonic())
     if channels and remaining > 0:
-        pool = ThreadPoolExecutor(max_workers=min(
-            len(channels), deviceprofile.worker_count('search', 6)))
-        futures = {pool.submit(run, channel): channel for channel in channels}
-        done, pending = wait(list(futures), timeout=remaining)
+        done, pending = wait(list(official.values()), timeout=remaining)
         # Ordine deterministico uguale alla lista provider, non al tempo di risposta.
         for channel in channels:
-            future = next((f for f, c in futures.items() if c == channel), None)
+            future = official[channel]
             if future in done:
                 try:
-                    others.extend(future.result() or [])
+                    others.extend(run(channel))
                 except Exception:
                     pass
         for future in pending:
@@ -1479,10 +1441,6 @@ def global_search(text, timeout=18):
     def normalized_title(item):
         value = clean_title(item)
         source = getattr(item, '_search_channel', '') or getattr(item, 'channel', '')
-        if (source in official_channels and q_norm
-                and re.search(r'(?:^|\s)' + re.escape(q_norm) + r'(?:\s|$)', value)):
-            query_significant = ' '.join(q_sig)
-            return query_significant or q_norm
         significant = ' '.join(significant_words(value))
         return significant or article_re.sub('', value, count=1)
 
@@ -1513,7 +1471,7 @@ def global_search(text, timeout=18):
 
     deduped, seen_tmdb, seen_title = [], {}, {}
     for item in combined:
-        if not valid_thumb(item):
+        if not valid_thumb(item) and item.channel not in official_channels:
             continue
         title_key = normalized_title(item)
         tmdb = item_tmdb(item)
@@ -1560,8 +1518,9 @@ def global_search(text, timeout=18):
         deduped.append(item)
 
     for item in deduped:
-        item._app_search_bridge_version = 4
-    prippihome._search_final_cache_put(query, deduped)
+        item._app_search_bridge_version = 5
+    if not pending and all(not f.cancelled() and f.exception() is None and f.result() for f in official.values()):
+        prippihome._search_final_cache_put(query, deduped)
     return _items_to_list(deduped)[:120]
 
 
