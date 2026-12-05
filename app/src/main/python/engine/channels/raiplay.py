@@ -112,6 +112,34 @@ def search(item, text):
         return []
 
 
+def exact_program(item, text):
+    """Look up the canonical programme independently of the search index."""
+    words = re.findall(r'[^\W_]+', str(text or '').casefold())
+    if not words or len(words) > 8:
+        return []
+    slug = ''.join(words)
+    if not slug.isascii() or not 2 <= len(slug) <= 64:
+        return []
+    try:
+        response = requests.get(host + '/programmi/' + slug + '.json', timeout=(3, 5))
+        if response.status_code != 200:
+            return []
+        doc = response.json()
+        info = doc.get('program_info') or {}
+        title = info.get('name') or ''
+        if re.findall(r'[^\W_]+', title.casefold()) != words or not info.get('path_id'):
+            return []
+        if info.get('layout') != 'multi' or not doc.get('blocks'):
+            return []
+        url = getUrl('/programmi/' + slug)
+        video_url = getUrl(info['path_id'])
+        return [item.clone(title=support.typo(title, 'bold'), fulltitle=title,
+                           show=title, contentSerieName=title, contentType='tvshow',
+                           url=url, video_url=video_url, action='episodios')]
+    except (ValueError, TypeError, AttributeError, requests.RequestException):
+        return []
+
+
 def relevant_search_cards(cards, text):
     """Skip fuzzy matches the Android bridge would discard after enrichment."""
     def normalized(value):
@@ -325,10 +353,11 @@ def addinfo(items, item):
         if key.get('type','') == 'RaiPlay Link Item':
             return ''
         
+        search_card = key if getattr(item, '_app_relevant_search', False) and key.get('titolo') else None
         if key.get('titolo', ''):
             key = requests.get(getUrl(key['path_id']), timeout=6).json()['program_info']
 
-        if 'info_url' in key:
+        if 'info_url' in key and not search_card:
             info = requests.get(getUrl(key['info_url']), timeout=5)
             if info.status_code != 200:
                 info = {}
@@ -349,7 +378,7 @@ def addinfo(items, item):
         images = info.get('images', {})
         fanart = images.get('landscape', '')
         thumb = images.get('portrait_logo', '')
-        if not thumb: thumb = fanart
+        if not thumb: thumb = fanart or ((search_card or {}).get('immagine') or '')
         title = key.get('name', '')
         if key.get('episode_title'):
             title = key.get('episode_title')
