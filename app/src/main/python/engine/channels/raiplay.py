@@ -5,7 +5,7 @@
 
 from core.item import Item
 import datetime, xbmc
-import requests, sys
+import re, requests, sys
 
 from core import jsontools, scrapertools, support, httptools
 from platformcode import logger
@@ -101,13 +101,34 @@ def search(item, text):
     }
 
     try:
-        res = requests.post(url, json=payload, headers=headers).json()
+        res = requests.post(url, json=payload, headers=headers, timeout=7).json()
         item.data = res.get("agg", {}).get("titoli", {}).get("cards", [])
+        if getattr(item, '_app_relevant_search', False):
+            item.data = relevant_search_cards(item.data, text)
         return addinfo(item.data, item)
 
     except Exception as e:
         support.logger.error("Errore ricerca RaiPlay: %s" % e)
         return []
+
+
+def relevant_search_cards(cards, text):
+    """Skip fuzzy matches the Android bridge would discard after enrichment."""
+    def normalized(value):
+        return ' '.join(re.findall(r'[^\W_]+', str(value or '').casefold()))
+    query = normalized(text)
+    if not query:
+        return []
+    selected = []
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        title = normalized(card.get('titolo') or card.get('name') or card.get('episode_title'))
+        if not title or (' ' + query + ' ' not in ' ' + title + ' '
+                         and not query.startswith(title + ' ')):
+            continue
+        selected.append((title != query, card))
+    return [card for _, card in sorted(selected, key=lambda match: match[0])[:12]]
 
 
 def peliculas(item):
@@ -305,10 +326,10 @@ def addinfo(items, item):
             return ''
         
         if key.get('titolo', ''):
-            key = requests.get(getUrl(key['path_id'])).json()['program_info']
+            key = requests.get(getUrl(key['path_id']), timeout=6).json()['program_info']
 
         if 'info_url' in key:
-            info = requests.get(getUrl(key['info_url']))
+            info = requests.get(getUrl(key['info_url']), timeout=5)
             if info.status_code != 200:
                 info = {}
             else:
@@ -362,8 +383,13 @@ def addinfo(items, item):
     with futures.ThreadPoolExecutor() as executor:
         itlist = [executor.submit(itInfo, n, it, item) for n, it in enumerate(items)]
         for res in futures.as_completed(itlist):
-            if res.result():
-                itemlist.append(res.result())
+            try:
+                match = res.result()
+                if match:
+                    itemlist.append(match)
+            except Exception:
+                if not getattr(item, '_app_relevant_search', False):
+                    raise
     itemlist.sort(key=lambda it: it.order)
     return itemlist
 
