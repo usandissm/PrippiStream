@@ -68,6 +68,37 @@ class ContinueWatchingPolicyTest {
         assertEquals(movie.stableKey, movie.continueWatchingKey)
     }
 
+    @Test fun `exact movie ID deduplicates online and downloaded provider entries`() {
+        fun movie(provider:String)=ContentItem.fromJson(JSONObject().put("channel",provider).put("title","Film")
+            .put("infoLabels",JSONObject().put("mediatype","movie").put("tmdb_id","42")))
+        val first=movie("streamingcommunity")
+        val second=movie("another_provider")
+        val normalized=ContinueWatchingPolicy.normalizeProgress(listOf(
+            WatchProgress(first.stableKey,first.rawJson,15_000,90_000,1),
+            WatchProgress(second.stableKey,second.rawJson,38_000,90_000,2)))
+        assertEquals(first.continueWatchingKey,second.continueWatchingKey)
+        assertEquals(38_000L,normalized.single().positionMs)
+    }
+
+    @Test fun `same numbered episodes unify only by their show ID`() {
+        val a=episode(1,2,"first")
+        val b=ContentItem.fromJson(episode(1,2,"second").toJson().put("channel","other"))
+        assertEquals(a.continueWatchingKey,b.continueWatchingKey)
+        assertTrue(ContinueWatchingPolicy.sameEpisode(a.rawJson,b))
+        assertFalse(ContinueWatchingPolicy.sameEpisode(a.rawJson,episode(1,3,"third")))
+    }
+
+    @Test fun `shared data strips nested transport without dropping canonical navigation`() {
+        val raw=episode(1,2,"id").toJson().put("url","https://example.test/titles/42")
+        raw.getJSONObject("_app_series_parent").put("url","https://example.test/v.mp4?token=private")
+            .put("headers",JSONObject().put("Authorization","private"))
+        raw.put("_app_fallback_items",org.json.JSONArray().put(JSONObject().put("url","magnet:?xt=private")))
+        val cleaned=JSONObject(ContinueWatchingPolicy.cleanMetadata(raw.toString()))
+        assertEquals("https://example.test/titles/42",cleaned.getString("url"))
+        assertFalse(cleaned.toString().contains("private"))
+        assertEquals(ContentItem.fromJson(raw).continueWatchingKey,ContentItem.fromJson(cleaned).continueWatchingKey)
+    }
+
     @Test
     fun `queue crosses from last episode of one season to first of next`() {
         val shuffled = listOf(

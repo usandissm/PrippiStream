@@ -34,6 +34,7 @@ val prippiAbis = providers.gradleProperty("prippiAbis")
     ?.filter(String::isNotEmpty)
     ?.takeIf(List<String>::isNotEmpty)
     ?: listOf("armeabi-v7a", "arm64-v8a")
+val qualityChecks = providers.gradleProperty("prippiQualityChecks").map{it.toBoolean()}.getOrElse(false)
 val diagnosticsRelayUrl = providers.gradleProperty("prippiDiagnosticsRelayUrl")
     .orElse(providers.environmentVariable("PRIPPI_DIAGNOSTICS_RELAY_URL"))
     .getOrElse("")
@@ -72,10 +73,11 @@ android {
         applicationId = "com.prippi.stream"
         minSdk = 24
         targetSdk = 34
-        versionCode = 112
-        versionName = "0.9.57"
+        versionCode = 113
+        versionName = "0.9.58"
         buildConfigField("String", "PRIVATE_LIVE_CATALOG", "\"\"")
         buildConfigField("String", "PRIVATE_LIVE_PLAY", "\"\"")
+        buildConfigField("boolean", "TORRENT_LAB", "false")
         buildConfigField("String", "DIAGNOSTICS_RELAY_URL", "\"$diagnosticsRelayUrl\"")
         buildConfigField("String", "SC_ACCESS_ENDPOINT", "\"${scAccessValue("endpoint", "PRIPPI_SC_ACCESS_ENDPOINT")}\"")
         buildConfigField("String", "SC_ACCESS_CLIENT_KEY", "\"${scAccessValue("clientKey", "PRIPPI_SC_ACCESS_CLIENT_KEY")}\"")
@@ -104,6 +106,9 @@ android {
         getByName("release") {
             signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
+            // Explicit local diagnostic build; normal/public builds stay false.
+            isDebuggable = qualityChecks || providers.gradleProperty("prippiLocalDiagnostics").map{it.toBoolean()}.getOrElse(false)
+            if(qualityChecks)applicationIdSuffix=".qualitytest"
         }
         create("privateLive") {
             initWith(getByName("release"))
@@ -111,11 +116,26 @@ android {
             buildConfigField("String", "PRIVATE_LIVE_CATALOG", "\"$privateLiveCatalog\"")
             buildConfigField("String", "PRIVATE_LIVE_PLAY", "\"$privateLivePlayback\"")
         }
+        // Diagnostic entry point stays local; runtime is shared with production.
+        create("torrentLab") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            isDebuggable = true
+            versionNameSuffix = "-torrent-lab"
+            buildConfigField("boolean", "TORRENT_LAB", "true")
+        }
     }
 
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    // Shared production VOD reader/runtime. Forum browser/diagnostic Activity
+    // remain exclusively under src/torrentLab and never enter release APKs.
+    sourceSets.getByName("main").java.srcDir("src/vod/java")
+    if(qualityChecks) {
+        sourceSets.getByName("release").java.srcDir("src/localQualityChecks/java")
+        sourceSets.getByName("release").manifest.srcFile("src/localQualityChecks/AndroidManifest.xml")
     }
 
     compileOptions {
@@ -140,6 +160,9 @@ android {
     }
     packaging {
         resources.excludes += setOf("META-INF/*", "**/*.md", "**/*.txt")
+        // The isolated selector fixture never plays video or starts Python.
+        // Exclude native code so its UI tests do not trigger 16 KB warnings.
+        if(qualityChecks)jniLibs.excludes += "**/*.so"
     }
 }
 
@@ -180,4 +203,14 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
+    prippiAbis.forEach { abi ->
+        val native = when (abi) {
+            "arm64-v8a" -> "arm64"
+            "armeabi-v7a" -> "arm"
+            "x86_64" -> "x86_64"
+            else -> throw GradleException("ABI Torrent Lab non supportata: $abi")
+        }
+        implementation("org.libtorrent4j:libtorrent4j-android-$native:2.1.0-39")
+    }
 }

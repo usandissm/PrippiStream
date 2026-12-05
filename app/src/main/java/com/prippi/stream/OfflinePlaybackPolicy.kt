@@ -33,9 +33,10 @@ internal object OfflinePlaybackPolicy {
     }.getOrNull()
 
     fun find(item: ContentItem, entries: List<DownloadEntry>): DownloadEntry? =
-        entries.firstOrNull { entry ->
+        if(item.isSeries && !item.isEpisode) null else entries.firstOrNull { entry ->
             entry.isComplete && content(entry)?.let { candidate ->
                 candidate.continueWatchingKey == item.continueWatchingKey &&
+                    candidate.isEpisode == item.isEpisode &&
                     (!item.isEpisode || ContinueWatchingPolicy.sameEpisode(candidate.rawJson, item))
             } == true
         }
@@ -46,10 +47,15 @@ internal object OfflinePlaybackPolicy {
 
     fun resumePosition(bookmark: JSONObject?, shared: WatchProgress?, resume: Boolean): Long {
         if (!resume) return 0L
-        if (shared != null && !ContinueWatchingPolicy.isCompleted(shared.positionMs, shared.durationMs) &&
-            shared.updatedAt > (bookmark?.optLong("updated") ?: 0L)) return shared.positionMs
+        // A 0/0 CW entry created by "next episode" names the episode, not a
+        // seek to zero. Do not mask an existing per-file bookmark for it.
+        val nextEpisodeMarker=shared?.positionMs==0L && shared.durationMs==0L
+        if (shared != null && !nextEpisodeMarker && shared.updatedAt >= (bookmark?.optLong("updated") ?: 0L)) {
+            return if(ContinueWatchingPolicy.isCompleted(shared.positionMs,shared.durationMs))0L
+                else shared.positionMs.coerceAtLeast(0)
+        }
         val position = bookmark?.optLong("position") ?: 0L
-        return if (ContinueWatchingPolicy.isCompleted(position, bookmark?.optLong("duration") ?: 0L)) 0L else position
+        return if (ContinueWatchingPolicy.isCompleted(position, bookmark?.optLong("duration") ?: 0L)) 0L else position.coerceAtLeast(0)
     }
 }
 

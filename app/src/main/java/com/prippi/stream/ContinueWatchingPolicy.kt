@@ -8,12 +8,38 @@ import java.util.Locale
 internal object ContinueWatchingPolicy {
     const val COMPLETE_PERCENT = 97
 
+    private val transientFields=setOf("_app_offline_download_key","_app_episode_queue","_app_episode_index",
+        "_app_media_url","_app_media_headers","_app_subtitle_urls","playback_candidates_json",
+        "bootstrap_url","sc_free_fallback_json","magnet","headers","license_key","cookie","authorization")
+    private val signedQuery=Regex("(?i)(?:^|[?&])(?:token|access_token|signature|sig|auth|hdnea|hdnts|x-amz-signature|x-goog-signature)=")
+    private val manifestPath=Regex("(?i)\\.(m3u8|mpd|torrent)$")
+    private val tmdbIdPattern=Regex("[1-9][0-9]{0,9}")
+
     fun cleanMetadata(rawJson: String): String = runCatching {
-        JSONObject(rawJson).apply {
-            listOf("_app_offline_download_key", "_app_episode_queue", "_app_episode_index",
-                "_app_media_url", "_app_media_headers", "_app_subtitle_urls").forEach { remove(it) }
-        }.toString()
-    }.getOrDefault(rawJson)
+        fun temporary(value:String):Boolean {
+            val v=value.trim()
+            if(v.startsWith("magnet:",true) || v.startsWith("file:",true) || v.startsWith("content:",true))return true
+            if(!v.startsWith("http://",true) && !v.startsWith("https://",true))return false
+            val path=v.substringBefore('?').substringBefore('#')
+            return signedQuery.containsMatchIn(v.substringAfter('?',"")) ||
+                manifestPath.containsMatchIn(path) ||
+                v.contains('|')
+        }
+        fun clean(value:Any?) {
+            when(value) {
+                is JSONObject -> value.keys().asSequence().toList().forEach { key ->
+                    val child=value.opt(key)
+                    if(key.lowercase(Locale.ROOT) in transientFields || child is String && temporary(child))value.remove(key)
+                    else clean(child)
+                }
+                is org.json.JSONArray -> for(i in value.length()-1 downTo 0) {
+                    val child=value.opt(i)
+                    if(child is String && temporary(child))value.remove(i) else clean(child)
+                }
+            }
+        }
+        JSONObject(rawJson).also(::clean).toString()
+    }.getOrDefault("{}")
 
     fun isCompleted(positionMs: Long, durationMs: Long): Boolean =
         durationMs > 0L && positionMs >= durationMs * COMPLETE_PERCENT / 100L
@@ -24,6 +50,15 @@ internal object ContinueWatchingPolicy {
         val raw = runCatching { JSONObject(rawJson) }.getOrNull() ?: return fallbackKey
         val item = runCatching { ContentItem.fromJson(raw) }.getOrNull() ?: return fallbackKey
         val channel = item.channel.trim().lowercase(Locale.ROOT).ifBlank { "unknown" }
+        val info = raw.optJSONObject("infoLabels") ?: JSONObject()
+        val parent=raw.optJSONObject("_app_series_parent")
+        val seriesId=if(item.isEpisode) {
+            parent?.let { tmdb(it,it.optJSONObject("infoLabels") ?: JSONObject(),"tmdb_id","tmdb","_app_series_tmdb_id") }
+                ?: tmdb(raw,info,"_app_series_tmdb_id","series_tmdb_id","tvshow_tmdb_id","tmdb_tv_id")
+        } else if(item.isSeries)tmdb(raw,info,"tmdb_id","tmdb","_app_series_tmdb_id") else null
+        if(seriesId!=null)return "cw:series:tmdb:$seriesId"
+        if(!item.isSeries && !item.isEpisode && item.mediaType in setOf("movie","film"))
+            tmdb(raw,info,"tmdb_id","tmdb")?.let { return "cw:movie:tmdb:$it" }
         if (item.isSeries && !item.isEpisode) {
             return seriesIdentity(raw, channel)?.let { "cw:series:$channel:$it" }
                 ?: item.stableKey
@@ -34,7 +69,6 @@ internal object ContinueWatchingPolicy {
             seriesIdentity(parent, channel)?.let { return "cw:series:$channel:$it" }
         }
 
-        val info = raw.optJSONObject("infoLabels") ?: JSONObject()
         firstValue(
             raw,
             info,
@@ -68,7 +102,7 @@ internal object ContinueWatchingPolicy {
             val raw = runCatching { JSONObject(entry.rawJson) }.getOrNull() ?: return@forEach
             if (raw.optBoolean("_app_live")) return@forEach
             val canonicalKey = keyFor(entry.key, entry.rawJson)
-            val candidate = entry.copy(key = canonicalKey)
+            val candidate = entry.copy(key = canonicalKey,rawJson=cleanMetadata(entry.rawJson))
             val previous = normalized[canonicalKey]
             if (previous == null || candidate.updatedAt > previous.updatedAt) {
                 normalized[canonicalKey] = candidate
@@ -107,6 +141,10 @@ internal object ContinueWatchingPolicy {
         }
         return null
     }
+
+    private fun tmdb(raw:JSONObject,info:JSONObject,vararg keys:String):String? = keys.asSequence()
+        .flatMap { sequenceOf(raw.optString(it),info.optString(it)) }
+        .map(String::trim).firstOrNull{ tmdbIdPattern.matches(it) }
 
     private fun normalizeIdentifier(value: String): String =
         value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9._-]+"), "-").trim('-')

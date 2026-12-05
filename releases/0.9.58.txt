@@ -1,0 +1,3 @@
+Migliorata l'affidabilità del catalogo Live e delle sorgenti disponibili.
+Miglioramenti alla navigazione, alla ricerca e alla riproduzione.
+Correzioni generali e ottimizzazioni.

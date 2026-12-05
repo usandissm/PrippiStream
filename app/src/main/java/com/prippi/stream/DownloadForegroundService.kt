@@ -62,6 +62,7 @@ class DownloadForegroundService : Service() {
             pythonReady = true
             PythonBridge.setDownloadNetworkAvailable(networkValidated.get())
             while (true) {
+                runCatching { com.prippi.stream.torrent.OfflineVodQueue.get().tick(networkValidated.get()) }
                 val entries = DownloadLibrary.read(resumeInterrupted = first && restoreAfterRestart)
                 first = false
                 val active = entries.filter { it.isActive }
@@ -107,6 +108,7 @@ class DownloadForegroundService : Service() {
 
     private fun publishNetworkState(validated: Boolean) {
         networkValidated.set(validated)
+        if(!validated)com.prippi.stream.torrent.OfflineVodQueue.get().suspendNetwork()
         if (pythonReady) {
             runCatching { PythonBridge.setDownloadNetworkAvailable(validated) }
                 .onFailure {
@@ -146,6 +148,7 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        com.prippi.stream.torrent.OfflineVodQueue.get().suspendNetwork()
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         executor.shutdownNow()
         super.onDestroy()
@@ -159,11 +162,17 @@ class DownloadForegroundService : Service() {
         private const val EXTRA_RESTORE = "restore"
 
         fun start(context: Context, restoreInterrupted: Boolean = false) {
+            try {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, DownloadForegroundService::class.java)
                     .putExtra(EXTRA_RESTORE, restoreInterrupted),
             )
+            } catch (error: IllegalStateException) {
+                // The OS may background the activity between the lifecycle
+                // check and this IPC. Keep the persisted queue intact.
+                android.util.Log.w("Prippi", "Avvio servizio download rimandato: app in background", error)
+            }
         }
     }
 }

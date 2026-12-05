@@ -19,6 +19,7 @@ internal object DownloadLibrary {
     fun peek(): List<DownloadEntry>? = cache.peek()
     fun invalidate() = cache.invalidate()
     fun read(resumeInterrupted: Boolean = false): List<DownloadEntry> = cache.read(resumeInterrupted) {
-        PythonBridge.downloads(resumeInterrupted).map { DownloadEntry.fromJson(it) }
+        PythonBridge.downloads(resumeInterrupted).map { DownloadEntry.fromJson(it) } +
+            runCatching{com.prippi.stream.torrent.OfflineVodQueue.get().entries()}.getOrDefault(emptyList())
     }
 }

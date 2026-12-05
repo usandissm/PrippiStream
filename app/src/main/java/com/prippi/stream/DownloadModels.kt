@@ -18,6 +18,8 @@ data class DownloadEntry(
     val totalBytes: Long,
     val contentJson: String = "",
     val offlineAvailable: Boolean = true,
+    val expectedBytes: Long = 0,
+    val speedBytesPerSecond: Long = 0,
 ) {
     val displayTitle: String
         get() = if (showTitle.isNotBlank() && episode > 0) {

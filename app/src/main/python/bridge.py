@@ -143,6 +143,63 @@ def detail_metadata_json(item_json='{}'):
     )
 
 
+def _series_badge_exact_id(results, title, year):
+    """A title-only hit must be exact and unambiguous; never use results[0]."""
+    import re
+    import unicodedata
+
+    def key(value):
+        clean = unicodedata.normalize('NFKD', str(value or '').casefold())
+        clean = ''.join(c for c in clean if not unicodedata.combining(c))
+        return ' '.join(re.findall(r'[^\W_]+', clean))
+
+    wanted = key(title)
+    if not wanted:
+        return ''
+    hits = {str(r['id']): str(r.get('first_air_date') or '')[:4]
+            for r in results if isinstance(r, dict) and re.fullmatch(r'[1-9][0-9]{0,9}', str(r.get('id', '')))
+            and wanted in (key(r.get('name')), key(r.get('original_name')))}
+    if len(hits) == 1:
+        return next(iter(hits))
+    dates = [tid for tid, date in hits.items() if year and date == str(year)]
+    return dates[0] if len(dates) == 1 else ''
+
+
+def series_badge_tmdb(item_json='{}'):
+    """Small metadata-only lookup for a visible series missing an explicit ID."""
+    import re
+    from urllib.parse import urlencode
+    from urllib.request import urlopen
+    init()
+    from core.tmdb import host, api
+    source = json.loads(item_json or '{}')
+    info = source.get('infoLabels') or {}
+    title = str(source.get('contentSerieName') or source.get('fulltitle') or source.get('title') or '').strip()
+    imdb = str(info.get('imdb_id') or '').strip()
+    if re.fullmatch(r'tt[0-9]{5,12}', imdb):
+        path = '/find/' + imdb
+        params = dict(api_key=api, external_source='imdb_id')
+    elif 2 <= len(title) <= 140:
+        path = '/search/tv'
+        params = dict(api_key=api, query=title, language='it-IT', include_adult='false')
+    else:
+        return ''
+    try:
+        # Do not log the authenticated metadata URL or involve playback cookies.
+        with urlopen(host + path + '?' + urlencode(params), timeout=4) as response:
+            data = response.read(131073)
+        payload = json.loads(data) if len(data) <= 131072 else {}
+    except (OSError, ValueError):
+        return ''
+    if not isinstance(payload, dict):
+        return ''
+    if path.startswith('/find/'):
+        ids = {str(r.get('id')) for r in payload.get('tv_results') or [] if isinstance(r, dict)
+               and re.fullmatch(r'[1-9][0-9]{0,9}', str(r.get('id')))}
+        return next(iter(ids)) if len(ids) == 1 else ''
+    return _series_badge_exact_id(payload.get('results') or [], title, info.get('year') or source.get('year'))
+
+
 def playback_policy_options_json():
     init()
     from platformcode import config
@@ -1208,7 +1265,7 @@ def global_search(text, timeout=18):
     # Condivide anche la cache finale dell'addon: stessi payload e stessa TTL.
     cache_hit, cached = prippihome._search_final_cache_get(query)
     if cache_hit and cached and all(
-            getattr(item, '_app_search_bridge_version', 0) == 2 for item in cached):
+            getattr(item, '_app_search_bridge_version', 0) == 4 for item in cached):
         return _items_to_list(cached)[:120]
 
     def valid_thumb(item):
@@ -1230,9 +1287,25 @@ def global_search(text, timeout=18):
         hit, raw = prippihome._search_provider_cache_get('streamingcommunity', query)
         if not hit:
             from channels import streamingcommunity as sc
-            raw = list(sc.search(Item(channel='streamingcommunity', extra='search',
-                                      text_color='FFFFFFFF'), query) or [])
-            prippihome._search_provider_cache_put('streamingcommunity', query, raw)
+            from urllib.parse import quote
+            data = sc.get_data(sc.host + '/it/search?q=' + quote(query, safe=''))
+            if not isinstance(data, dict) or not isinstance(data.get('props'), dict):
+                raise ValueError('SC search page not available')
+            titles = data['props'].get('titles', [])
+            if isinstance(titles, dict):
+                titles = titles.get('data', [])
+            if not isinstance(titles, list):
+                raise ValueError('SC search results not recognized')
+            raw = [item for record in titles[:120] if isinstance(record, dict)
+                   for item in [prippihome._build_item(record, sc.host)] if item]
+            # Keep SC artwork as a safe fallback if metadata enrichment fails.
+            if raw:
+                try:
+                    prippihome._tmdb_enrich_validated(raw)
+                except Exception as exc:
+                    logger.error('[bridge] SC search artwork: %s' % str(exc)[:160])
+            if raw:
+                prippihome._search_provider_cache_put('streamingcommunity', query, raw)
         sc_items = [mark(item, 'streamingcommunity') for item in raw
                     if valid_thumb(item) and not prippihome._is_pagination_item(item)]
         for item in sc_items:
@@ -1249,7 +1322,7 @@ def global_search(text, timeout=18):
         from core import channeltools
         for channel_item in channelselector.filterchannels('all'):
             channel_id = channel_item.channel
-            if channel_id == 'streamingcommunity':
+            if channel_id not in ('raiplay', 'mediasetplay', 'la7'):
                 continue
             params = channeltools.get_channel_parameters(channel_id)
             if params.get('active', False) and params.get('include_in_global_search', False):
@@ -1486,11 +1559,8 @@ def global_search(text, timeout=18):
             seen_title[title_key] = index
         deduped.append(item)
 
-    if 'one piece' in re.sub(r'[^a-z0-9 ]', '', query_clean):
-        deduped = prippihome._onepiece_curate(deduped, want_extras=True,
-                                              at_front=True, force=True)
     for item in deduped:
-        item._app_search_bridge_version = 2
+        item._app_search_bridge_version = 4
     prippihome._search_final_cache_put(query, deduped)
     return _items_to_list(deduped)[:120]
 

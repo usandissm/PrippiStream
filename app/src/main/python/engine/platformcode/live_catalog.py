@@ -19,8 +19,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def has_current_catalog():
     with LOCK:
-        return bool(STATE['received'] and time.monotonic()-STATE['received']<600
-                    and STATE.get('channels'))
+        return bool(STATE['received'] and time.monotonic()-STATE['received']<600)
 
 
 def start_refresh(force=False):

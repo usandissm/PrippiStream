@@ -281,6 +281,8 @@ class PrippiApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         AppDiagnostics.install(this)
+        ExperimentalTorrentAccess.install(this)
+        com.prippi.stream.torrent.OfflineVodQueue.install(this)
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

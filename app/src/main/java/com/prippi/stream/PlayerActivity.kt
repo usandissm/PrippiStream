@@ -99,6 +99,17 @@ private class ResponsivePlayerHeader(context: Context) : FrameLayout(context) {
 /** Player nativo Media3 con bootstrap VixCloud e salvataggio posizione. */
 open class PlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
+    private var torrentRuntime: TorrentPlaybackRuntime? = null
+    private var torrentRuntimeSource = ""
+    private val torrentLookups = mutableSetOf<String>()
+    private val torrentChoiceKeys = mutableSetOf<String>()
+    private var alternativeQualityDialog:android.app.Dialog?=null
+    private var qualitySwitch:QualitySwitchPolicy?=null
+    private var qualityTrackOverrides:MediaTrackPreferences?=null
+    private var qualityAttemptId=0L
+    // Test injection is private and never configured by a public component.
+    private var qualitySourceRefresher:((ContentItem,List<PlaybackRequest>)->List<PlaybackRequest>)?=null
+    private var pendingQualityFallbackNotice: String? = null
     private var mediaSession: MediaSession? = null
     private var bootstrapWebView: WebView? = null
     private lateinit var progressStore: WatchProgressStore
@@ -1091,6 +1102,9 @@ open class PlayerActivity : ComponentActivity() {
                 episodesActionView = it
             })
         }
+        if(!live)addBottomAction(action("▥  Qualità") { showTrackSelection("Qualità video",C.TRACK_TYPE_VIDEO) }.apply {
+            tag="player_quality";contentDescription="Qualità video"
+        })
         addBottomAction(action("▤  Audio e sottotitoli") { showAudioSubtitleMenu() })
         if (live) addBottomAction(action("●  Torna alla diretta") {
             if (canUseLiveTimeline()) player?.seekToDefaultPosition()
@@ -1597,7 +1611,8 @@ open class PlayerActivity : ComponentActivity() {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun showTrackSelection(title: String, trackType: Int) {
+    private fun showTrackSelection(title: String, trackType: Int,offerSourceChoice:Boolean=true) {
+        if(offerSourceChoice && trackType==C.TRACK_TYPE_VIDEO && showPlaybackQualityChoice())return
         val current = player
         val groups = current?.currentTracks?.groups.orEmpty().filter { it.type == trackType }
         if (current == null || groups.isEmpty()) {
@@ -1693,6 +1708,7 @@ open class PlayerActivity : ComponentActivity() {
         overrides: Map<androidx.media3.common.TrackGroup, TrackSelectionOverride>,
         groups: List<Tracks.Group>,
     ) {
+        qualityTrackOverrides=null
         if (trackType == C.TRACK_TYPE_TEXT) subtitlesChangedByUser = true
         val key = mediaTrackPreferenceKey ?: return
         val preference = when {
@@ -1785,7 +1801,7 @@ open class PlayerActivity : ComponentActivity() {
             }
         }
 
-        apply(C.TRACK_TYPE_AUDIO, preferences?.audio)
+        apply(C.TRACK_TYPE_AUDIO, qualityTrackOverrides?.audio ?: preferences?.audio)
         val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
         val forced = if (subtitlesChangedByUser) null else MediaTrackPreferencePolicy.italianForced(
             textGroups.flatMapIndexed { groupIndex, group -> (0 until group.length).map { index ->
@@ -1797,7 +1813,7 @@ open class PlayerActivity : ComponentActivity() {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             builder.setOverrideForType(TrackSelectionOverride(textGroups[forced.groupIndex].mediaTrackGroup,
                 listOf(forced.trackIndex)))
-        } else apply(C.TRACK_TYPE_TEXT, preferences?.subtitles)
+        } else apply(C.TRACK_TYPE_TEXT, qualityTrackOverrides?.subtitles ?: preferences?.subtitles)
         val updated = builder.build()
         if (updated != original) {
             current.trackSelectionParameters = updated
@@ -1977,6 +1993,7 @@ open class PlayerActivity : ComponentActivity() {
             playbackCandidates.getOrNull(currentCandidateIndex)?.autoplayNext != false
 
     private fun updateUpNextState() {
+        if(qualitySwitch!=null)return
         if (!autoplayNextEnabled() || liveRowItems.length() > 0 || upNextPromptHidden) return
         val current = player ?: return
         val duration = current.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: return
@@ -2193,6 +2210,8 @@ open class PlayerActivity : ComponentActivity() {
     private fun switchToNextEpisode() = switchToEpisode(episodeQueueIndex + 1)
 
     private fun switchToEpisode(targetIndex: Int) {
+        if(qualitySwitch!=null)return
+        qualityTrackOverrides=null
         if (targetIndex !in 0 until episodeQueueLength() ||
             !episodeSwitching.compareAndSet(false, true)
         ) return
@@ -2242,7 +2261,9 @@ open class PlayerActivity : ComponentActivity() {
                         offlineDownloadKey = target.toJson().optString("_app_offline_download_key")
                     }
                     mediaTrackPreferenceKey = MediaTrackPreferencePolicy.keyFor(target)
-                    startPositionMs = 0L
+                    startPositionMs = OfflinePlaybackPolicy.resumePosition(
+                        offlineDownloadKey.takeIf{it.isNotBlank()}?.let{progressStore.offlineStore.find(it)},
+                        progressStore.find(target),resume=true)
                     progressStore.advanceTo(target)
                     playbackCandidates = requests
                     currentCandidateIndex = 0
@@ -2465,10 +2486,28 @@ open class PlayerActivity : ComponentActivity() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun startPlaybackCandidate(index: Int) {
         if (!activityStarted || isFinishing || index !in playbackCandidates.indices) return
+        if (index == 0 && qualitySwitch==null && offlineDownloadKey.isBlank() &&
+            downloadItemJson.isBlank() && liveRowItems.length() == 0 &&
+            playbackCandidates.none { it.manifest == "torrent" }) {
+            val item = runCatching { ContentItem.fromJson(JSONObject(contentJson)) }.getOrNull()
+            val alternatives = item?.takeUnless { it.stableKey in torrentChoiceKeys }
+                ?.let(ExperimentalTorrentAccess::candidates).orEmpty()
+            if (alternatives.isNotEmpty() && item!=null) {
+                showAlternativeQualityChoice(item,alternatives)
+                return
+            }
+            // A cache miss must never hold playback or open a late popup.
+            if(item!=null && torrentLookups.add(item.stableKey))ExperimentalTorrentAccess.prefetch(listOf(item))
+        }
         val generation = nextPlaybackGeneration()
         currentCandidateIndex = index
         liveAacOverrideApplied = false
         val request = playbackCandidates[index]
+        if (request.manifest != "torrent" || torrentRuntimeSource != request.url) {
+            torrentRuntime?.close()
+            torrentRuntime = null
+            torrentRuntimeSource = ""
+        }
         if (request.manifest in setOf("sc_authorized", "sc_free_fallback") && request.scFreeFallbackJson.isNotBlank()) {
             statusView.text = "Preparazione video…"
             statusView.visibility = View.VISIBLE
@@ -2486,6 +2525,7 @@ open class PlayerActivity : ComponentActivity() {
                 runOnUiThread {
                     if (!isPlaybackGenerationActive(generation)) return@runOnUiThread
                     if (result == null) {
+                        if(qualitySwitch!=null){failQualitySwitch("resolve");return@runOnUiThread}
                         if (request.manifest == "sc_authorized" && index + 1 in playbackCandidates.indices) {
                             startPlaybackCandidate(index + 1)
                             return@runOnUiThread
@@ -2523,6 +2563,257 @@ open class PlayerActivity : ComponentActivity() {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun showPlaybackQualityChoice():Boolean {
+        if(downloadPreparationMode || liveRowItems.length()>0 || isChannelPlayback())return false
+        qualitySwitch?.let{change->
+            android.app.AlertDialog.Builder(this).setTitle(if(change.exhausted)"Ripristino non riuscito" else "Cambio qualità in corso")
+                .setMessage(if(change.exhausted)"Puoi riprovare la sorgente Standard senza perdere la posizione." else "Puoi attendere il caricamento oppure tornare alla sorgente Standard.")
+                .setPositiveButton("Riprova Standard"){_,_->
+                    if(qualitySwitch===change) {
+                        change.requestStandardRestore()
+                        val standard=change.previous.filter{it.manifest!="torrent"}.ifEmpty{listOf(change.previous[change.previousIndex])}
+                        startQualityAttempt(change,standard,0,refresh=true)
+                    }
+                }.setNegativeButton(if(change.exhausted)"Chiudi" else "Attendi",null).show()
+            return true
+        }
+        val current=player ?: return false
+        if(alternativeQualityDialog?.isShowing==true)return true
+        val item=runCatching{ContentItem.fromJson(JSONObject(contentJson))}.getOrNull() ?: return false
+        val standard=playbackCandidates.filter{it.manifest!="torrent"}
+        val active=playbackCandidates.getOrNull(currentCandidateIndex) ?: return false
+        if(standard.isEmpty())return false
+        val found=(if(offlineDownloadKey.isBlank())ExperimentalTorrentAccess.manualCandidates(item) else emptyList())+(if(active.manifest=="torrent")listOf(active) else emptyList())
+        data class Native(val group:androidx.media3.common.TrackGroup,val index:Int,val height:Int,val range:String)
+        val native=current.currentTracks.groups.filter{it.type==C.TRACK_TYPE_VIDEO}.flatMap{group->
+            (0 until group.length).filter{group.isTrackSupported(it)}.mapNotNull{index->
+                val f=group.getTrackFormat(index)
+                if(f.height<=0)return@mapNotNull null
+                val range=active.dynamicRange.takeUnless{it=="unknown"} ?: if(f.sampleMimeType=="video/dolby-vision")"dolby_vision" else when(f.colorInfo?.colorTransfer){C.COLOR_TRANSFER_SDR->"sdr";C.COLOR_TRANSFER_ST2084->"hdr10";C.COLOR_TRANSFER_HLG->"hdr";else->"unknown"}
+                // Do not infer HDR compatibility from an arbitrary track label.
+                if(range=="hdr")return@mapNotNull null
+                if(range in setOf("hdr10","dolby_vision") && active.dynamicRange=="unknown") {
+                    val types=getSystemService(android.view.WindowManager::class.java).defaultDisplay.hdrCapabilities?.supportedHdrTypes ?: intArrayOf()
+                    val required=if(range=="dolby_vision")android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION else android.view.Display.HdrCapabilities.HDR_TYPE_HDR10
+                    if(required !in types)return@mapNotNull null
+                }
+                Native(group.mediaTrackGroup,index,AlternativeQualityPolicy.nominalHeight(f.width,f.height),range)
+            }
+        }
+        val nativeByKey=native.associateBy{AlternativeQualityPolicy.menuKey(it.height,it.range)}
+        val choices=AlternativeQualityPolicy.unified(AlternativeQualityPolicy.choices(standard.first(),found),native.map{AlternativeQualityPolicy.Choice(it.height,it.range,emptyList())})
+        if(choices.isEmpty()) {
+            Toast.makeText(this,"Qualità automatica: nessun'altra risoluzione disponibile",Toast.LENGTH_SHORT).show()
+            return true
+        }
+        val override=current.trackSelectionParameters.overrides.values.firstOrNull{it.mediaTrackGroup.type==C.TRACK_TYPE_VIDEO}
+        val selectedNative=native.firstOrNull{override!=null && override.mediaTrackGroup==it.group && override.trackIndices.contains(it.index)}
+        val selected=when {
+            selectedNative!=null->choices.indexOfFirst{AlternativeQualityPolicy.menuKey(it.height,it.range)==AlternativeQualityPolicy.menuKey(selectedNative.height,selectedNative.range)}+1
+            active.manifest=="torrent"->choices.indexOfFirst{AlternativeQualityPolicy.menuKey(it.height,it.range)==AlternativeQualityPolicy.menuKey(active.maxVideoHeight,active.dynamicRange)}.let{if(it<0)0 else it+1}
+            else->0
+        }
+        controlsHandler.removeCallbacks(hideTelevisionControls)
+        alternativeQualityDialog=AlternativeQualityDialog.show(this,televisionPlayer,
+            AlternativeQualityPolicy.standardHeight(standard.first()),choices,confirm={index->
+                alternativeQualityDialog=null
+                if(index==selected){setTelevisionControlsVisible(true);return@show}
+                if(index==0 && active.manifest!="torrent") {
+                    current.trackSelectionParameters=current.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .setMaxVideoSize(Int.MAX_VALUE,active.maxVideoHeight.takeIf{it>0} ?: Int.MAX_VALUE).build()
+                } else if(index>0 && choices[index-1].sources.isEmpty()) {
+                    val choice=choices[index-1]
+                    val match=nativeByKey[AlternativeQualityPolicy.menuKey(choice.height,choice.range)]
+                    if(player===current && match!=null && current.currentTracks.groups.any{it.mediaTrackGroup==match.group}) {
+                        current.trackSelectionParameters=current.trackSelectionParameters.buildUpon()
+                            .setMaxVideoSize(Int.MAX_VALUE,Int.MAX_VALUE)
+                            .setOverrideForType(TrackSelectionOverride(match.group,listOf(match.index))).build()
+                    }
+                } else beginQualitySwitch(if(index==0)standard else choices[index-1].sources)
+                setTelevisionControlsVisible(true)
+            },cancel={alternativeQualityDialog=null;setTelevisionControlsVisible(true)},initialSelection=selected,inPlayer=true)
+        return true
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun effectiveTrackSnapshot(current:ExoPlayer):MediaTrackPreferences {
+        fun selected(type:Int):StoredTrackPreference {
+            if(type in current.trackSelectionParameters.disabledTrackTypes)return StoredTrackPreference(TrackPreferenceMode.OFF)
+            for(group in current.currentTracks.groups.filter{it.type==type})for(index in 0 until group.length) {
+                if(group.isTrackSelected(index)) {
+                    val f=group.getTrackFormat(index)
+                    return StoredTrackPreference(TrackPreferenceMode.TRACK,TrackDescriptor(f.language.orEmpty(),f.label.orEmpty(),f.roleFlags,f.selectionFlags))
+                }
+            }
+            return StoredTrackPreference(TrackPreferenceMode.AUTO)
+        }
+        return MediaTrackPreferences(selected(C.TRACK_TYPE_AUDIO),selected(C.TRACK_TYPE_TEXT))
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun lowerTorrentQuality(height:Int):List<PlaybackRequest> {
+        val item=runCatching{ContentItem.fromJson(JSONObject(contentJson))}.getOrNull() ?: return emptyList()
+        if(item.isLive || item.isEvent || isChannelPlayback() || offlineDownloadKey.isNotBlank() ||
+            downloadPreparationMode)return emptyList()
+        return TorrentAutoQuality.lower(height,
+            if(height==2160)ExperimentalTorrentAccess.candidates(item) else emptyList(),
+            playbackCandidates)
+    }
+
+    private fun tellAutomaticQuality(target:PlaybackRequest) {
+        val name=if(target.manifest=="torrent")"Full HD" else "Standard"
+        Toast.makeText(this,"Passo a $name per rendere la visione più fluida",Toast.LENGTH_LONG).show()
+        AppDiagnostics.event("torrent_auto_quality target=$name")
+    }
+
+    private fun autoLowerTorrentQuality(current:ExoPlayer,request:PlaybackRequest?,rendered:Boolean):Boolean {
+        if(request?.manifest!="torrent" || qualitySwitch!=null || player!==current)return false
+        val plan=lowerTorrentQuality(request.maxVideoHeight)
+        if(plan.isEmpty())return false
+        if(!rendered)ExperimentalTorrentAccess.sourceFailed(request.url)
+        beginQualitySwitch(plan,automatic=true,positionOverride=if(rendered)null else startPositionMs)
+        return true
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun beginQualitySwitch(targets:List<PlaybackRequest>,automatic:Boolean=false,positionOverride:Long?=null) {
+        val current=player ?: return
+        if(targets.isEmpty() || qualitySwitch!=null)return
+        val lower=if(!automatic && targets.first().manifest=="torrent")lowerTorrentQuality(targets.first().maxVideoHeight) else emptyList()
+        val plan=targets+lower
+        runCatching{torrentChoiceKeys+=ContentItem.fromJson(JSONObject(contentJson)).stableKey}
+        if(positionOverride==null)persistProgress(synchronous=true)
+        val snapshot=QualitySwitchPolicy.Snapshot((positionOverride ?: current.currentPosition).coerceAtLeast(0),
+            current.duration.takeIf{it>0} ?: 0,current.playWhenReady,current.volume,
+            current.playbackParameters.speed,current.playbackParameters.pitch,effectiveTrackSnapshot(current),subtitlesChangedByUser)
+        val transaction=QualitySwitchPolicy(playbackCandidates,currentCandidateIndex,plan,snapshot,descending=automatic || lower.isNotEmpty())
+        qualitySwitch=transaction;qualityTrackOverrides=snapshot.tracks
+        startPositionMs=snapshot.positionMs
+        statusView.text="Cambio qualità…";statusView.visibility=View.VISIBLE
+        if(automatic)tellAutomaticQuality(plan.first())
+        startQualityAttempt(transaction,plan,0,refresh=true)
+        AppDiagnostics.event("quality_switch_start position_ms=${snapshot.positionMs} paused=${!snapshot.playWhenReady}")
+    }
+
+    private fun releaseForQualitySwitch() {
+        nextPlaybackGeneration();clearBootstrapCallbacks()
+        bootstrapWebView?.apply{stopLoading();destroy()};bootstrapWebView=null
+        mediaSession?.release();mediaSession=null
+        playerView.player=null;player?.release();player=null
+        torrentRuntime?.close();torrentRuntime=null;torrentRuntimeSource=""
+    }
+
+    private fun watchQualitySwitch(transaction:QualitySwitchPolicy) {
+        val attempt=++qualityAttemptId
+        val phase=transaction.phase
+        val manifest=playbackCandidates.getOrNull(currentCandidateIndex)?.manifest.orEmpty()
+        val budget=TorrentStartupBudget(android.os.SystemClock.elapsedRealtime(),
+            if(phase==QualitySwitchPolicy.Phase.RESOLVING)QualitySwitchPolicy.resolveBudgetMs() else QualitySwitchPolicy.mediaBudgetMs(manifest))
+        controlsHandler.postDelayed(object:Runnable{
+            override fun run() {
+                if(qualitySwitch!==transaction || attempt!=qualityAttemptId || isFinishing || isDestroyed)return
+                if(budget.tick(android.os.SystemClock.elapsedRealtime(),activityStarted)){
+                    AppDiagnostics.event("quality_switch_timeout phase=$phase active_ms=${budget.elapsedMs}")
+                    failQualitySwitch("timeout_$phase");return
+                }
+                controlsHandler.postDelayed(this,500)
+            }
+        },500)
+    }
+
+    private fun startQualityAttempt(transaction:QualitySwitchPolicy,requests:List<PlaybackRequest>,index:Int,refresh:Boolean) {
+        releaseForQualitySwitch()
+        playbackCandidates=requests;currentCandidateIndex=index
+        startPositionMs=transaction.snapshot.positionMs
+        transaction.phase=QualitySwitchPolicy.Phase.RESOLVING
+        watchQualitySwitch(transaction)
+        val attempt=qualityAttemptId
+        val item=runCatching{ContentItem.fromJson(JSONObject(contentJson))}.getOrNull()
+        val old=requests.getOrNull(index) ?: return
+        val shouldRefresh=refresh && item!=null && ((qualitySourceRefresher!=null && transaction.restoring) || QualitySwitchPolicy.needsFreshSource(old,item.channel))
+        if(!shouldRefresh){startPlaybackCandidate(index);return}
+        statusView.text="Aggiornamento collegamento video…";statusView.visibility=View.VISIBLE
+        Thread({
+            val fresh=runCatching{
+                qualitySourceRefresher?.invoke(item!!,requests) ?: ContentRepository().playbackCandidates(item!!)
+            }.getOrDefault(emptyList()).filter{it.manifest!="torrent"}.map {request->
+                if(old.maxVideoHeight>0)request.copy(maxVideoHeight=if(request.maxVideoHeight>0)minOf(old.maxVideoHeight,request.maxVideoHeight) else old.maxVideoHeight) else request
+            }
+            runOnUiThread {
+                if(qualitySwitch!==transaction || attempt!=qualityAttemptId || isFinishing || isDestroyed)return@runOnUiThread
+                if(fresh.isEmpty()) {failQualitySwitch("refresh_failed");return@runOnUiThread}
+                playbackCandidates=fresh;currentCandidateIndex=0
+                AppDiagnostics.event("quality_switch_link_refreshed restored=${transaction.restoring} candidates=${fresh.size}")
+                startPlaybackCandidate(0)
+            }
+        },"PrippiQualityRefresh").apply{isDaemon=true}.start()
+    }
+
+    private fun failQualitySwitch(reason:String):Boolean {
+        val transaction=qualitySwitch ?: return false
+        playbackCandidates.getOrNull(currentCandidateIndex)?.takeIf{it.manifest=="torrent"}?.let{ExperimentalTorrentAccess.sourceFailed(it.url)}
+        when(transaction.failure(currentCandidateIndex,playbackCandidates.size)) {
+            QualitySwitchPolicy.Failure.NEXT_TARGET->{
+                val next=currentCandidateIndex+1
+                val old=playbackCandidates[currentCandidateIndex]
+                val target=playbackCandidates[next]
+                val lower=transaction.descending && old.manifest=="torrent" &&
+                    (target.manifest!="torrent" || target.maxVideoHeight<old.maxVideoHeight)
+                if(lower)tellAutomaticQuality(target)
+                startQualityAttempt(transaction,playbackCandidates,next,refresh=lower && target.manifest!="torrent")
+            }
+            QualitySwitchPolicy.Failure.RESTORE_PREVIOUS->{
+                statusView.text="Nuova qualità non disponibile. Ripristino quella precedente…"
+                statusView.visibility=View.VISIBLE
+                Toast.makeText(this,"Cambio non riuscito: torno alla qualità precedente",Toast.LENGTH_LONG).show()
+                startQualityAttempt(transaction,listOf(transaction.previous[transaction.previousIndex]),0,refresh=true)
+            }
+            QualitySwitchPolicy.Failure.EXHAUSTED->{
+                qualityAttemptId++;releaseForQualitySwitch()
+                statusView.text=if(transaction.descending)"Nessuna qualità disponibile. Premi Qualità per riprovare Standard."
+                    else "Ripristino non riuscito. Premi Qualità per riprovare Standard."
+                statusView.visibility=View.VISIBLE
+                AppDiagnostics.event("quality_switch_restore_failed reason=$reason")
+            }
+        }
+        return true
+    }
+
+    private fun completeQualitySwitch(current:ExoPlayer) {
+        val transaction=qualitySwitch ?: return
+        if(transaction.restoring) {
+            // This plan may have been freshly resolved, including authorized/free
+            // fallbacks. Never overwrite it with the expired previous plan.
+        } else {
+            // Retain requests resolved during prepare (authorized SC/bootstrap),
+            // not their stale wrappers. A Standard target already has fallbacks.
+            if(playbackCandidates.all{it.manifest=="torrent"})
+                playbackCandidates=playbackCandidates+transaction.previous.filter{it.manifest!="torrent"}
+        }
+        qualitySwitch=null
+        current.playWhenReady=transaction.snapshot.playWhenReady
+        torrentRuntime?.setPaused(!transaction.snapshot.playWhenReady)
+        startPositionMs=transaction.positionFor(current.duration)
+        persistProgress(synchronous=true)
+        setTelevisionControlsVisible(true)
+        AppDiagnostics.event("quality_switch_complete restored=${transaction.restoring} position_ms=${current.currentPosition} paused=${!current.playWhenReady}")
+    }
+
+    private fun showAlternativeQualityChoice(item:ContentItem,found:List<PlaybackRequest>) {
+        torrentChoiceKeys+=item.stableKey
+        val standardHeight=AlternativeQualityPolicy.standardHeight(playbackCandidates.firstOrNull())
+        val choices=AlternativeQualityPolicy.choices(playbackCandidates.firstOrNull(),found)
+        if(choices.isEmpty()){startPlaybackCandidate(0);return}
+        alternativeQualityDialog=AlternativeQualityDialog.show(this,televisionPlayer,standardHeight,choices,confirm={selected->
+            alternativeQualityDialog=null
+            val choice=choices.getOrNull(selected-1)
+            AppDiagnostics.event("torrent_quality_choice height=${choice?.height ?: standardHeight} range=${choice?.range ?: "standard"} alternative=${choice!=null}")
+            if(choice!=null)playbackCandidates=choice.sources+playbackCandidates
+            startPlaybackCandidate(0)
+        },cancel={alternativeQualityDialog=null;finish()})
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun startNativePlayer(
         view: PlayerView,
         status: TextView,
@@ -2533,11 +2824,15 @@ open class PlayerActivity : ComponentActivity() {
         generation: Long,
     ) {
         if (!isPlaybackGenerationActive(generation) || player != null) return
-        subtitlesChangedByUser = false
+        qualitySwitch?.let{change->
+            change.phase=QualitySwitchPolicy.Phase.BUFFERING
+            watchQualitySwitch(change)
+        }
+        subtitlesChangedByUser = qualitySwitch?.snapshot?.subtitlesUserChanged ?: false
         timeshiftRecoveryAttempted = false
         timeshiftRequestedBehind = 0L
         timelinePreview?.close()
-        timelinePreview = if (!downloadPreparationMode && runCatching {
+        timelinePreview = if (!downloadPreparationMode && manifest != "torrent" && runCatching {
             JSONObject(contentJson).optString("channel") == "streamingcommunity"
         }.getOrDefault(false)) TimelinePreviewController(this, rootView).apply {
             val cacheIdentity = runCatching { ContentItem.fromJson(JSONObject(contentJson)).stableKey }
@@ -2556,6 +2851,12 @@ open class PlayerActivity : ComponentActivity() {
             .setSubtitleConfigurations(
                 currentRequest?.subtitleUrls.orEmpty().mapIndexed { index, subtitleUrl ->
                     val cleanUrl = subtitleUrl.substringBefore('?').lowercase()
+                    val localSubtitle = if (offlineDownloadKey.startsWith(OfflineVodPolicy.PREFIX)) {
+                        OfflineVodPolicy.subtitle(Uri.parse(subtitleUrl).lastPathSegment.orEmpty())
+                    } else null
+                    val forced = localSubtitle?.forced ?:
+                        Regex("forced|forzat", RegexOption.IGNORE_CASE).containsMatchIn(subtitleUrl)
+                    val language = localSubtitle?.language ?: currentRequest?.textLanguage.orEmpty().ifBlank { "it" }
                     val mime = when {
                         cleanUrl.endsWith(".vtt") -> "text/vtt"
                         cleanUrl.endsWith(".ass") || cleanUrl.endsWith(".ssa") -> "text/x-ssa"
@@ -2563,11 +2864,15 @@ open class PlayerActivity : ComponentActivity() {
                     }
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
                         .setMimeType(mime)
-                        .setLanguage(currentRequest?.textLanguage.orEmpty().ifBlank { "it" })
-                        .setLabel(if (Regex("forced|forzat", RegexOption.IGNORE_CASE).containsMatchIn(subtitleUrl))
-                            "Italiano (Forced)" else "Sottotitoli ${index + 1}")
-                        .setSelectionFlags(if (Regex("forced|forzat", RegexOption.IGNORE_CASE).containsMatchIn(subtitleUrl))
-                            C.SELECTION_FLAG_FORCED else 0)
+                        .setLanguage(language)
+                        .setLabel(when {
+                            forced && language == "it" -> "Italiano (Forced)"
+                            language == "it" && localSubtitle != null -> "Italiano"
+                            language == "en" && localSubtitle != null -> if (forced) "English (Forced)" else "English"
+                            forced -> "Sottotitoli ${index + 1} (Forced)"
+                            else -> "Sottotitoli ${index + 1}"
+                        })
+                        .setSelectionFlags(if (forced) C.SELECTION_FLAG_FORCED else 0)
                         .build()
                 },
             )
@@ -2611,10 +2916,26 @@ open class PlayerActivity : ComponentActivity() {
                 .build(callback)
         }
         val source: MediaSource = when {
+            manifest == "torrent" -> {
+                val runtime = torrentRuntime ?: TorrentPlaybackRuntime.create().also {
+                    torrentRuntime = it
+                    torrentRuntimeSource = url
+                }
+                ProgressiveMediaSource.Factory(runtime.dataSource(this, url) { message ->
+                    runOnUiThread {
+                        if (isPlaybackGenerationActive(generation) && player?.playbackState != Player.STATE_READY) {
+                            status.text = message
+                            status.visibility = View.VISIBLE
+                        }
+                    }
+                }).createMediaSource(mediaItem)
+            }
             manifest == "mpd" -> DashMediaSource.Factory(http).apply {
                 drmManager?.let { manager -> setDrmSessionManagerProvider { manager } }
             }
                 .createMediaSource(mediaItem)
+            manifest == "progressive" && offlineDownloadKey.startsWith(OfflineVodPolicy.PREFIX) && Uri.parse(url).scheme=="file" ->
+                DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(this,http)).createMediaSource(mediaItem)
             manifest == "progressive" -> ProgressiveMediaSource.Factory(http).apply {
                 drmManager?.let { manager -> setDrmSessionManagerProvider { manager } }
             }
@@ -2644,6 +2965,64 @@ open class PlayerActivity : ComponentActivity() {
                 mediaSession = MediaSession.Builder(this, current).build()
                 view.player = current
                 current.addListener(object : Player.Listener {
+                    private var torrentStartupWatchStarted = false
+                    private val startupHandler = Handler(Looper.getMainLooper())
+                    private var rendered = false
+                    private var seeking = false
+                    private val autoQuality = TorrentAutoQuality()
+
+                    private fun watchTorrentStalls() {
+                        startupHandler.postDelayed(object : Runnable {
+                            override fun run() {
+                                if (playbackGeneration.get()!=generation || player!==current || isFinishing || isDestroyed ||
+                                    current.playbackState==Player.STATE_ENDED || current.playerError!=null) return
+                                val buffering=current.playbackState==Player.STATE_BUFFERING
+                                if (!buffering && current.playbackState==Player.STATE_READY) seeking=false
+                                if (autoQuality.tick(android.os.SystemClock.elapsedRealtime(),buffering,
+                                        activityStarted && current.playWhenReady && !seeking && qualitySwitch==null &&
+                                            alternativeQualityDialog?.isShowing!=true &&
+                                            current.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE) &&
+                                    autoLowerTorrentQuality(current,currentRequest,true)) return
+                                startupHandler.postDelayed(this,500)
+                            }
+                        },500)
+                    }
+
+                    override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
+                        if(reason==Player.DISCONTINUITY_REASON_SEEK || reason==Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                            seeking=true
+                            autoQuality.tick(android.os.SystemClock.elapsedRealtime(),false,false)
+                        }
+                    }
+
+                    init {
+                        // prepare() can synchronously emit BUFFERING before the
+                        // outer player = build().also {...} assignment completes.
+                        // Post initialization so that first event cannot lose the timer.
+                        if (manifest == "torrent") startupHandler.post { watchTorrentStartup() }
+                    }
+
+                    private fun watchTorrentStartup() {
+                        if (manifest != "torrent" || torrentStartupWatchStarted || qualitySwitch!=null) return
+                        torrentStartupWatchStarted = true
+                        val budget = TorrentStartupBudget(android.os.SystemClock.elapsedRealtime(),
+                            QualitySwitchPolicy.mediaBudgetMs("torrent"))
+                        startupHandler.postDelayed(object : Runnable {
+                            override fun run() {
+                                if (playbackGeneration.get() != generation || isFinishing || isDestroyed ||
+                                    player !== current || rendered) return
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (budget.tick(now, activityStarted && current.playWhenReady)) {
+                                    AppDiagnostics.event("torrent_startup_timeout active_wait_ms=${budget.elapsedMs}")
+                                    onPlayerError(PlaybackException(
+                                        "Sorgente torrent troppo lenta per avviare il video", null,
+                                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                                    ))
+                                } else startupHandler.postDelayed(this, 1_000L)
+                            }
+                        }, 1_000L)
+                    }
+
                     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
                         if (!isPlaybackGenerationActive(generation) || player !== current ||
                             !liveTimeshiftEnabled() || timeline.isEmpty) return
@@ -2664,6 +3043,22 @@ open class PlayerActivity : ComponentActivity() {
                         }
                         when (playbackState) {
                             Player.STATE_READY -> {
+                                qualitySwitch?.let{change->
+                                    val target=change.positionFor(current.duration)
+                                    if(kotlin.math.abs(current.currentPosition-target)>1500)current.seekTo(target)
+                                    if(!change.restoring && !change.durationWarningShown && change.durationDiffers(current.duration)) {
+                                        change.durationWarningShown=true
+                                        Toast.makeText(this@PlayerActivity,"Questa versione ha una durata diversa: il montaggio potrebbe non coincidere",Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                                if (manifest != "torrent") pendingQualityFallbackNotice?.let { notice ->
+                                    Toast.makeText(this@PlayerActivity, notice, Toast.LENGTH_LONG).show()
+                                    pendingQualityFallbackNotice = null
+                                }
+                                if (!liveEverReady && manifest == "torrent") {
+                                    AppDiagnostics.event("torrent_ready elapsed_ms=${android.os.SystemClock.elapsedRealtime()-livePreparedAt} " +
+                                        "width=${current.videoFormat?.width} height=${current.videoFormat?.height} duration_ms=${current.duration}")
+                                }
                                 if (!liveEverReady && isChannelPlayback()) {
                                     AppDiagnostics.event("live_ready source=${currentRequest?.liveSourceIndex ?: 0} " +
                                         "manifest=$manifest elapsed_ms=${android.os.SystemClock.elapsedRealtime()-livePreparedAt}")
@@ -2683,6 +3078,7 @@ open class PlayerActivity : ComponentActivity() {
                             }
                             Player.STATE_BUFFERING -> {
                                 status.text = "Caricamento…"
+                                watchTorrentStartup()
                                 if (canUseLiveTimeline() && LiveTimeshiftPolicy.behind(
                                         current.currentPosition, liveEdgePosition(current.duration)) > LiveTimeshiftPolicy.LIVE_TOLERANCE_MS) {
                                     val bufferingStarted = android.os.SystemClock.elapsedRealtime()
@@ -2697,6 +3093,7 @@ open class PlayerActivity : ComponentActivity() {
                                 }
                             }
                             Player.STATE_ENDED -> {
+                                if(qualitySwitch!=null){failQualitySwitch("ended_before_frame");return}
                                 if (offlineDownloadKey.isNotBlank()) persistProgress(synchronous = true)
                                 val completedItem = runCatching {
                                     ContentItem.fromJson(JSONObject(contentJson))
@@ -2733,8 +3130,21 @@ open class PlayerActivity : ComponentActivity() {
                         updatePictureInPictureParams()
                     }
 
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        if (isPlaybackGenerationActive(generation) && player === current) {
+                            torrentRuntime?.setPaused(!activityStarted || (!playWhenReady && qualitySwitch==null))
+                        }
+                    }
+
                     override fun onPlayerError(error: PlaybackException) {
                         if (!isPlaybackGenerationActive(generation) || player !== current) return
+                        if(failQualitySwitch(error.errorCodeName))return
+                        if (manifest == "torrent") {
+                            if(autoLowerTorrentQuality(current,currentRequest,rendered))return
+                            ExperimentalTorrentAccess.sourceFailed(url)
+                            torrentRuntime?.close()
+                            torrentRuntime = null
+                        }
                         if (liveTimeshiftEnabled() && (timeshiftRequestedBehind > LiveTimeshiftPolicy.LIVE_TOLERANCE_MS ||
                                 error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
                                 canUseLiveTimeline() && LiveTimeshiftPolicy.behind(current.currentPosition, liveEdgePosition(current.duration)) >
@@ -2778,6 +3188,12 @@ open class PlayerActivity : ComponentActivity() {
                         if (isChannelPlayback() && retryLiveAlternative(current)) return
                         val next = currentCandidateIndex + 1
                         if (next < playbackCandidates.size && currentRequest?.fallbackEnabled != false) {
+                            if (manifest == "torrent" && playbackCandidates[next].manifest != "torrent") {
+                                val chosen = if ((currentRequest?.maxVideoHeight ?: 0) >= 2160) "4K" else "Full HD"
+                                pendingQualityFallbackNotice = "Fonte $chosen non disponibile: riproduzione dalla sorgente standard"
+                                Toast.makeText(this@PlayerActivity, pendingQualityFallbackNotice, Toast.LENGTH_LONG).show()
+                                AppDiagnostics.event("torrent_quality_fallback requested_height=${currentRequest?.maxVideoHeight ?: 0} next_manifest=${playbackCandidates[next].manifest}")
+                            }
                             startPositionMs = current.currentPosition.coerceAtLeast(startPositionMs)
                             current.release()
                             player = null
@@ -2859,6 +3275,26 @@ open class PlayerActivity : ComponentActivity() {
                                 "manifest=$manifest groups=${audio.size} tracks=$report",
                         )
                     }
+                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                        if (!isPlaybackGenerationActive(generation) || player !== current) return
+                        AppDiagnostics.event("player_video_size server=${currentRequest?.server.orEmpty()} manifest=$manifest " +
+                            "width=${videoSize.width} height=${videoSize.height} codec=${current.videoFormat?.codecs.orEmpty()}")
+                    }
+                    override fun onRenderedFirstFrame() {
+                        if (!isPlaybackGenerationActive(generation) || player !== current)return
+                        if(manifest=="torrent"){
+                            ExperimentalTorrentAccess.sourceDecoded(url,current.videoSize.width,current.videoSize.height)
+                            if(!rendered)watchTorrentStalls()
+                        }
+                        else if (offlineDownloadKey.isBlank() && !isChannelPlayback() && !downloadPreparationMode &&
+                            contentJson.isNotBlank()) {
+                            runCatching { ContentItem.fromJson(JSONObject(contentJson)) }.getOrNull()?.let { item ->
+                                PosterQuality.rememberPlayback(item, current.videoSize.width, current.videoSize.height)
+                            }
+                        }
+                        rendered=true
+                        completeQualitySwitch(current)
+                    }
                 })
                 current.trackSelectionParameters = TrackSelectionParameters.Builder(this).apply {
                     if (audioLang.isNotBlank()) {
@@ -2881,8 +3317,13 @@ open class PlayerActivity : ComponentActivity() {
                     current.seekTo(startPositionMs)
                     android.util.Log.i("Prippi", "Ripresa playback da ${startPositionMs}ms")
                 }
-                current.playWhenReady = true
+                qualitySwitch?.snapshot?.let{snapshot->
+                    current.volume=snapshot.volume
+                    current.playbackParameters=androidx.media3.common.PlaybackParameters(snapshot.speed,snapshot.pitch)
+                }
+                current.playWhenReady = qualitySwitch?.snapshot?.playWhenReady ?: true
                 current.prepare()
+                if (manifest == "torrent") torrentRuntime?.attachPlayer(current) { finish() }
                 if (isChannelPlayback()) {
                     progressHandler.postDelayed(object : Runnable {
                         private var bufferingSince = 0L
@@ -2969,6 +3410,7 @@ open class PlayerActivity : ComponentActivity() {
             if (!completed.compareAndSet(false, true)) return
             cleanup()
             if (!isPlaybackGenerationActive(generation)) return
+            if(failQualitySwitch("bootstrap"))return
             val next = currentCandidateIndex + 1
             if (next < playbackCandidates.size && playback.fallbackEnabled) {
                 status.text = "Hoster non disponibile. Provo ${next + 1}/${playbackCandidates.size}…"
@@ -3513,6 +3955,7 @@ open class PlayerActivity : ComponentActivity() {
     }
 
     private fun persistProgress(synchronous: Boolean = false) {
+        if(qualitySwitch!=null)return // Retain captured CW while a new source prepares.
         val current = player ?: return
         if (progressKey.isBlank() || contentJson.isBlank()) return
         val duration = current.duration.takeUnless { it == C.TIME_UNSET || it < 0 } ?: 0L
@@ -3548,12 +3991,14 @@ open class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         activityStarted = true
+        torrentRuntime?.setPaused(false)
         if (!downloadPreparationMode) {
             upNextHandler.removeCallbacks(updateUpNextPrompt)
             upNextHandler.post(updateUpNextPrompt)
         }
         player?.let { current ->
             restartAfterStop = false
+            qualitySwitch?.takeUnless { it.exhausted }?.let(::watchQualitySwitch)
             if (resumePlaybackAfterBackground) current.play()
             resumePlaybackAfterBackground = false
             progressHandler.removeCallbacks(progressSaver)
@@ -3600,6 +4045,7 @@ open class PlayerActivity : ComponentActivity() {
                 !downloadPreparationMode &&
                 !pictureInPictureClosed
         if (keepPlayerForReturn && retainedPlayer != null) {
+            torrentRuntime?.setPaused(true)
             // Conserva la sessione e soprattutto l'URL già autorizzato: al
             // ritorno da una notifica il tasto Play controlla ancora lo stesso
             // player valido. Senza PiP lo mette in pausa e riparte solo se era
@@ -3627,6 +4073,8 @@ open class PlayerActivity : ComponentActivity() {
         player?.release()
         player = null
         super.onStop()
+        torrentRuntime?.close()
+        torrentRuntime = null
         if (pictureInPictureClosed && !isFinishing) {
             // La X/swipe del PiP significa "chiudi il video": termina solo
             // PlayerActivity e lascia MainActivity pronta per il prossimo avvio.
@@ -3636,6 +4084,10 @@ open class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        alternativeQualityDialog?.dismiss();alternativeQualityDialog=null
+        ExperimentalTorrentAccess.cancelDiscovery()
+        torrentRuntime?.close()
+        torrentRuntime = null
         timelinePreview?.close()
         timelinePreview = null
         if (profilePlayerRegistered) {
