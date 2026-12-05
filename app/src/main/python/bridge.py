@@ -1244,7 +1244,7 @@ def global_search(text, timeout=18):
     # Condivide anche la cache finale dell'addon: stessi payload e stessa TTL.
     cache_hit, cached = prippihome._search_final_cache_get(query)
     if cache_hit and cached and all(
-            getattr(item, '_app_search_bridge_version', 0) == 6 for item in cached):
+            getattr(item, '_app_search_bridge_version', 0) == 8 for item in cached):
         return _items_to_list(cached)[:120]
 
     def valid_thumb(item):
@@ -1262,16 +1262,20 @@ def global_search(text, timeout=18):
     # Start the official catalogues before SC artwork enrichment spends the budget.
     channels = ('raiplay', 'mediasetplay', 'la7')
     def fetch_official(channel_id):
+        if channel_id == 'raiplay_exact':
+            from channels import raiplay
+            return raiplay.exact_program(Item(channel='raiplay'), query)
         module = __import__('channels.%s' % channel_id, fromlist=[channel_id])
-        cache_key = 'raiplay_relevant_v1' if channel_id == 'raiplay' else channel_id
+        cache_key = 'raiplay_relevant_v2' if channel_id == 'raiplay' else channel_id
         hit, raw = prippihome._search_provider_cache_get(cache_key, query)
         if not hit or not raw:
             raw = list(module.search(Item(channel=channel_id, _app_relevant_search=channel_id == 'raiplay'), query) or [])
             if raw:
                 prippihome._search_provider_cache_put(cache_key, query, raw)
         return raw
-    pool = ThreadPoolExecutor(max_workers=3)
-    official = {channel: pool.submit(fetch_official, channel) for channel in channels}
+    optional_exact = channels + ('raiplay_exact',)
+    pool = ThreadPoolExecutor(max_workers=len(optional_exact))
+    official = {channel: pool.submit(fetch_official, channel) for channel in optional_exact}
 
     # SC retains priority in the merged results.
     sc_items = []
@@ -1377,6 +1381,14 @@ def global_search(text, timeout=18):
                     others.extend(run(channel))
                 except Exception:
                     pass
+        exact_future = official['raiplay_exact']
+        if exact_future in done and exact_future.exception() is None:
+            for item in exact_future.result():
+                candidate_title = item.fulltitle.strip().casefold()
+                if not any(other.channel == 'raiplay' and (
+                        other.video_url == item.video_url or
+                        other.fulltitle.strip().casefold() == candidate_title) for other in others):
+                    others.append(mark(item, 'raiplay'))
         for future in pending:
             future.cancel()
         pool.shutdown(wait=False, cancel_futures=True)
@@ -1519,8 +1531,8 @@ def global_search(text, timeout=18):
         deduped.append(item)
 
     for item in deduped:
-        item._app_search_bridge_version = 6
-    if not pending and all(not f.cancelled() and f.exception() is None and f.result() for f in official.values()):
+        item._app_search_bridge_version = 8
+    if not pending and all(official[c].exception() is None and official[c].result() for c in channels):
         prippihome._search_final_cache_put(query, deduped)
     return _items_to_list(deduped)[:120]
 

@@ -14,7 +14,7 @@ class SearchScopeTest(unittest.TestCase):
         text = ast.get_source_segment(source, function)
         self.assertIn("channels = ('raiplay', 'mediasetplay', 'la7')", text)
         self.assertNotIn('_onepiece_curate(', text)
-        self.assertIn("_app_search_bridge_version', 0) == 6", text)
+        self.assertIn("_app_search_bridge_version', 0) == 8", text)
         self.assertLess(text.index('pool.submit(fetch_official'), text.index('sc.get_data('))
 
     def test_raiplay_exact_program_is_not_swallowed_by_spinoff(self):
