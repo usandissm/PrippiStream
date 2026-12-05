@@ -90,4 +90,20 @@ class OfflinePlaybackPolicyTest {
         val bookmark = JSONObject().put("position", 98_000).put("duration", 100_000).put("updated", 200)
         assertEquals(0L, OfflinePlaybackPolicy.resumePosition(bookmark, null, true))
     }
+    @Test fun seriesCardDoesNotChooseAnArbitraryDownloadBeforeEpisodeResolution() {
+        val e=episode(3)
+        val series=ContentItem.fromJson(e.toJson().getJSONObject("_app_series_parent"))
+        assertNull(OfflinePlaybackPolicy.find(series,listOf(entry(e))))
+        assertNotNull(OfflinePlaybackPolicy.find(e,listOf(entry(e))))
+    }
+    @Test fun newerCompletedSharedSnapshotDoesNotResurrectAnOlderBookmark() {
+        val bookmark=JSONObject().put("position",40_000).put("duration",100_000).put("updated",100)
+        val shared=WatchProgress("key",episode(1).rawJson,98_000,100_000,200)
+        assertEquals(0L,OfflinePlaybackPolicy.resumePosition(bookmark,shared,true))
+    }
+    @Test fun nextEpisodeMarkerDoesNotOverwriteExistingFilePosition() {
+        val bookmark=JSONObject().put("position",40_000).put("duration",100_000).put("updated",100)
+        val marker=WatchProgress("key",episode(2).rawJson,0,0,200)
+        assertEquals(40_000L,OfflinePlaybackPolicy.resumePosition(bookmark,marker,true))
+    }
 }

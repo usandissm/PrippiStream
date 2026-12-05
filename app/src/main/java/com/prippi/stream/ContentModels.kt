@@ -348,6 +348,8 @@ data class PlaybackRequest(
     val liveTimeshiftEnabled: Boolean = false,
     val scFreeFallbackJson: String = "",
     val liveSourceIndex: Int = 0,
+    val videoCodec: String = "unknown",
+    val dynamicRange: String = "unknown",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("url", url)
@@ -367,6 +369,8 @@ data class PlaybackRequest(
         put("autoplay_next", autoplayNext)
         put("fallback_enabled", fallbackEnabled)
         put("live_timeshift_enabled", liveTimeshiftEnabled)
+        put("video_codec",videoCodec)
+        put("dynamic_range",dynamicRange)
         if (scFreeFallbackJson.isNotBlank()) put("sc_free_fallback_json", scFreeFallbackJson)
         if (liveSourceIndex > 0) put("live_source_index", liveSourceIndex)
     }
@@ -394,6 +398,8 @@ data class PlaybackRequest(
             liveTimeshiftEnabled = json.optBoolean("live_timeshift_enabled", false),
             scFreeFallbackJson = json.optString("sc_free_fallback_json"),
             liveSourceIndex = json.optInt("live_source_index").coerceIn(0, 4),
+            videoCodec = json.optString("video_codec","unknown").takeIf{it in setOf("avc","hevc","av1")} ?: "unknown",
+            dynamicRange = json.optString("dynamic_range","unknown").takeIf{it in setOf("sdr","hdr","hdr10","hdr10plus","dolby_vision")} ?: "unknown",
         )
 
         private fun parseSubtitleUrls(raw: Any?): List<String> {

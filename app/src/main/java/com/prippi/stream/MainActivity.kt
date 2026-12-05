@@ -47,6 +47,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,6 +110,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -299,6 +301,12 @@ open class MainActivity : ComponentActivity() {
                 waitedMs += 1_000
             }
             delay(if (deviceProfile.isLowPower) 20_000 else 8_000)
+            // Android 12+ refuses a new foreground service once the app has
+            // gone to the background during this delayed startup task.
+            while (!isFinishing && !isDestroyed && !lifecycle.currentState.isAtLeast(
+                    androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                delay(1_000)
+            }
             if (!isFinishing && !isDestroyed) {
                 DownloadForegroundService.start(
                     applicationContext,
@@ -666,15 +674,33 @@ private fun PrippiApp(
     }
     val playOffline: PlaybackStarter = { item, requests, startMs -> startPlayer(item, requests, startMs) }
     val download: (ContentItem, PlaybackRequest) -> Unit = { item, request ->
-        val labels = arrayOf("Migliore disponibile", "Full HD · 1080p", "HD · 720p", "SD · 480p")
-        val heights = intArrayOf(0, 1080, 720, 480)
+        val alternatives=OfflineVodPolicy.alternatives(item)
+        val standardHeight=AlternativeQualityPolicy.standardHeight(request)
+        val ordinary=if(request.manifest=="torrent")emptyList() else buildList {
+            add("Migliore disponibile" to 0)
+            if(AlternativeQualityPolicy.standardHeight(request)>=2160)add("4K · 2160p" to 2160)
+            add("Full HD · 1080p" to 1080);add("HD · 720p" to 720);add("SD · 480p" to 480)
+        }.filterNot{(_,height)-> height>standardHeight && alternatives.any{it.height==height && it.range in setOf("sdr","unknown")}}
+        val available=AlternativeQualityPolicy.unified(alternatives,emptyList()).filter{choice->ordinary.none{it.second==choice.height &&
+            choice.height<=standardHeight && choice.range in setOf("sdr","unknown")}}
+        val labels=(ordinary.map{it.first}+available.map{choice->
+            choice.title+(if(choice.range in setOf("sdr","unknown"))"" else " · "+choice.rangeLabel)
+        }).toTypedArray()
         var selectedIndex = 0
-        android.app.AlertDialog.Builder(context)
+        val selector=android.app.AlertDialog.Builder(context)
             .setTitle("Qualità download — ${item.title}")
             .setSingleChoiceItems(labels, selectedIndex) { _, index ->
                 selectedIndex = index
             }
             .setPositiveButton("Scarica") { _, _ ->
+                val alternate=available.getOrNull(selectedIndex-ordinary.size)?.sources?.firstOrNull()
+                if(alternate!=null){
+                    model.enqueueOfflineVod(item,alternate){
+                        DownloadForegroundService.start(context)
+                        android.widget.Toast.makeText(context,"Download aggiunto alla coda",android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    return@setPositiveButton
+                }
                 android.widget.Toast.makeText(
                     context,
                     "Preparazione download…",
@@ -691,7 +717,7 @@ private fun PrippiApp(
                     putExtra("bootstrap_url", request.bootstrapUrl)
                     putExtra("manifest", request.manifest)
                     putExtra("headers", request.headersJson)
-                    putExtra("download_target_height", heights[selectedIndex])
+                    putExtra("download_target_height", ordinary[selectedIndex].second)
                     putExtra(
                         "download_item_json",
                         item.toJson().apply { put("channel", item.channel) }.toString(),
@@ -699,7 +725,11 @@ private fun PrippiApp(
                 })
             }
             .setNegativeButton("Annulla", null)
-            .show()
+            .create()
+        if(labels.isNotEmpty()){
+            selector.setOnShowListener { if(isTelevision)selector.getButton(android.app.AlertDialog.BUTTON_POSITIVE).requestFocus() }
+            selector.show()
+        }
     }
     LaunchedEffect(state.page) {
         if (state.page in setOf(AppPage.DOWNLOADS, AppPage.DETAIL)) {
@@ -877,6 +907,7 @@ private fun PrippiApp(
                 )
                 AppPage.SEARCH -> SearchResults(
                     items = state.results,
+                    query = state.query,
                     filter = state.searchFilter,
                     loading = state.loading,
                     onFilter = model::selectSearchFilter,
@@ -919,7 +950,7 @@ private fun PrippiApp(
                     },
                     onRemove = model::removeDownload,
                 )
-                AppPage.BROWSE -> ResultList(state.browseItems, state.loading, model::openBrowseItem)
+                AppPage.BROWSE -> ResultList(state.browseItems, state.loading, model::openBrowseItem, browsePositionKey(state))
                 AppPage.SETTINGS -> SettingsPage(state.settings, model::updateSetting,
                     state.profileName, state.profileStatus, state.profileBusy, model::changeProfile, state.profileError)
                 AppPage.DETAIL -> state.selectedItem?.let { selected ->
@@ -1047,6 +1078,7 @@ private fun TelevisionApp(
                     )
                     AppPage.SEARCH -> TelevisionSearchResults(
                         items = state.results,
+                        query = state.query,
                         filter = state.searchFilter,
                         loading = state.loading,
                         onFilter = model::selectSearchFilter,
@@ -1088,6 +1120,7 @@ private fun TelevisionApp(
                         macros = state.browseMacros,
                         items = state.browseItems,
                         selectedFilterKey = state.browseSelectedFilterKey,
+                        positionKey = browsePositionKey(state),
                         loading = state.loading,
                         onClick = model::openBrowseItem,
                     )
@@ -1333,13 +1366,22 @@ private fun TelevisionHome(
         hero = candidate
     }
     // Home entry always starts at CW, or the first non-empty row.
-    val targetRow = rows.indexOfFirst { it.id == "continue_watching" && it.items.isNotEmpty() }
+    val restoredRow = rows.indexOfFirst { it.id == focusedRowId && it.items.any { item -> item.stableKey == focusedItemKey } }
+    val targetRow = restoredRow.takeIf { it >= 0 } ?: rows.indexOfFirst { it.id == "continue_watching" && it.items.isNotEmpty() }
         .takeIf { it >= 0 } ?: rows.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0)
-    val targetItem = 0
+    val targetItem = if (restoredRow >= 0) rows[targetRow].items.indexOfFirst { it.stableKey == focusedItemKey }.coerceAtLeast(0) else 0
     val rowFocus = remember(rows.map { it.id }) { rows.map { FocusRequester() } }
-    val rowScroll = remember(rows.map { it.id }) { rows.map { androidx.compose.foundation.lazy.LazyListState() } }
+    val rowScroll = remember(rows.map { it.id }) { rows.map {
+        val saved = homeScrollPositions["home-tv-row:" + it.id]
+        androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+    } }
     val firstFocus = remember(focusRecoveryNonce) { FocusRequester() }
-    val homeListState = rememberLazyListState()
+    val homeListState = rememberPageScrollState("home-tv")
+    DisposableEffect(rows.map { it.id }, rowScroll) {
+        onDispose { rows.forEachIndexed { index, row ->
+            homeScrollPositions["home-tv-row:" + row.id] = rowScroll[index].firstVisibleItemIndex to rowScroll[index].firstVisibleItemScrollOffset
+        } }
+    }
     val homeScrollScope = rememberCoroutineScope()
     val rowTopMarginPx = with(LocalDensity.current) {
         (18f * dimensions.uiScale).dp.roundToPx()
@@ -1350,6 +1392,7 @@ private fun TelevisionHome(
     LaunchedEffect(rows.isNotEmpty(), focusRecoveryNonce) {
         if (rows.any { it.items.isNotEmpty() }) {
             homeListState.scrollToItem(targetRow)
+            rowScroll[targetRow].scrollToItem(targetItem)
             delay(80)
             runCatching { firstFocus.requestFocus() }
         }
@@ -1437,7 +1480,10 @@ private fun TelevisionHome(
                                     modifier = if (
                                         rowIndex == targetRow &&
                                         itemIndex == targetItem
-                                    ) Modifier.focusRequester(firstFocus).focusRequester(rowFocus[rowIndex])
+                                    ) {
+                                        if (itemIndex == 0) Modifier.focusRequester(firstFocus).focusRequester(rowFocus[rowIndex])
+                                        else Modifier.focusRequester(firstFocus)
+                                    }
                                     else if (itemIndex == 0) Modifier.focusRequester(rowFocus[rowIndex]) else Modifier,
                                     onFocused = {
                                         pendingHero = item
@@ -1608,6 +1654,7 @@ private fun TelevisionMediaCard(
                         ),
                     ),
             )
+            PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd), seriesCard = isContinueWatching)
             if (item.progressFraction > 0f) {
                 LinearProgressIndicator(
                     progress = { item.progressFraction },
@@ -1992,6 +2039,7 @@ private fun TelevisionSearchLanding(
 @Composable
 private fun TelevisionSearchResults(
     items: List<ContentItem>,
+    query: String,
     filter: String,
     loading: Boolean,
     onFilter: (String) -> Unit,
@@ -2006,8 +2054,11 @@ private fun TelevisionSearchResults(
         "anime" to "Anime",
     )
     val shown = if (filter == "all") items else items.filter { it.searchType == filter }
-    val firstResultFocus = remember(shown) { FocusRequester() }
-    LaunchedEffect(shown) {
+    val positionKey = "tv-search:$query:$filter"
+    val gridState = rememberGridPosition(positionKey)
+    val restoreIndex = remember(positionKey) { gridState.firstVisibleItemIndex }
+    val firstResultFocus = remember(positionKey) { FocusRequester() }
+    LaunchedEffect(positionKey, shown.isNotEmpty()) {
         if (shown.isNotEmpty()) {
             delay(120)
             runCatching { firstResultFocus.requestFocus() }
@@ -2058,6 +2109,7 @@ private fun TelevisionSearchResults(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive((190f * scale).dp),
+                state = gridState,
                 modifier = Modifier.weight(1f).fillMaxWidth().focusGroup(),
                 contentPadding = PaddingValues(
                     start = dimensions.screenHorizontalPadding,
@@ -2075,7 +2127,7 @@ private fun TelevisionSearchResults(
                 ) { index, item ->
                     TelevisionPosterCard(
                         item,
-                        modifier = if (index == 0) Modifier.focusRequester(firstResultFocus) else Modifier,
+                        modifier = if (index == restoreIndex.coerceIn(0, shown.lastIndex)) Modifier.focusRequester(firstResultFocus) else Modifier,
                         onClick = { onClick(item) },
                     )
                 }
@@ -2110,23 +2162,24 @@ private fun TelevisionBrowseCatalog(
     macros: List<ContentItem>,
     items: List<ContentItem>,
     selectedFilterKey: String,
+    positionKey: String,
     loading: Boolean,
     onClick: (ContentItem) -> Unit,
 ) {
     val dimensions = LocalPrippiDimensions.current
     val scale = dimensions.uiScale
-    val filters = items.filter {
-        it.posterUrl.isBlank() && it.backdropUrl.isBlank()
-    }.distinctBy { "${it.action}:${it.title}" }
-    val content = items.filter {
-        it.posterUrl.isNotBlank() || it.backdropUrl.isNotBlank()
-    }
+    val filters = items.filter(::isBrowseControl).distinctBy { "${it.action}:${it.title}" }
+    val content = items.filterNot(::isBrowseControl)
+    val more = items.firstOrNull { it.action == "_app_macro_more" }
+    val gridState = rememberGridPosition("tv:$positionKey")
+    BrowseAutoPaging(gridState, more, content.size, loading, onClick)
     val activeMacro = items.firstOrNull()
         ?.toJson()
         ?.optString("_app_macro")
         .orEmpty()
-    val firstBrowseFocus = remember(content) { FocusRequester() }
-    LaunchedEffect(content) {
+    val firstBrowseFocus = remember(positionKey) { FocusRequester() }
+    val restoreIndex = remember(positionKey) { gridState.firstVisibleItemIndex }
+    LaunchedEffect(positionKey, content.isNotEmpty()) {
         if (content.isNotEmpty()) {
             delay(120)
             runCatching { firstBrowseFocus.requestFocus() }
@@ -2192,6 +2245,7 @@ private fun TelevisionBrowseCatalog(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive((190f * scale).dp),
+                state = gridState,
                 modifier = Modifier.weight(1f).fillMaxWidth().focusGroup(),
                 contentPadding = PaddingValues(
                     start = dimensions.screenHorizontalPadding,
@@ -2209,7 +2263,7 @@ private fun TelevisionBrowseCatalog(
                 ) { index, item ->
                     TelevisionPosterCard(
                         item,
-                        modifier = if (index == 0) Modifier.focusRequester(firstBrowseFocus) else Modifier,
+                        modifier = if (index == restoreIndex.coerceIn(0, content.lastIndex)) Modifier.focusRequester(firstBrowseFocus) else Modifier,
                         onClick = { onClick(item) },
                     )
                 }
@@ -2283,19 +2337,22 @@ private fun TelevisionPosterCard(
             .background(Color(0xFF111B25), RoundedCornerShape((12f * scale).dp))
             .clickable(onClick = onClick),
     ) {
-        AppImage(
-            model = item.posterUrl.ifBlank { item.backdropUrl },
-            fallbackModel = item.backdropUrl,
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-                .clip(
-                    RoundedCornerShape(
-                        topStart = (12f * scale).dp,
-                        topEnd = (12f * scale).dp,
+        Box {
+            AppImage(
+                model = item.posterUrl.ifBlank { item.backdropUrl },
+                fallbackModel = item.backdropUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = (12f * scale).dp,
+                            topEnd = (12f * scale).dp,
+                        ),
                     ),
-                ),
-        )
+            )
+            PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd))
+        }
         Text(
             item.title,
             style = MaterialTheme.typography.titleSmall,
@@ -2438,15 +2495,39 @@ private fun rememberOfflineEpisodes(episodes: List<ContentItem>, downloads: List
 private val pageScrollPositions = object : LinkedHashMap<String, Pair<Int, Int>>(24, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Int>>?) = size > 24
 }
+// Home has many rows: it must not compete with detail pages for the small LRU.
+private val homeScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
+private val gridPositions = object : LinkedHashMap<String, Pair<Int, Int>>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Int>>?) = size > 64
+}
+
+private fun browsePositionKey(state: AppUiState): String = buildString {
+    append("browse:").append(state.browseRootPage).append(':')
+    state.browseStack.forEach { append(it.channel).append(':').append(it.title).append('/') }
+    append(state.pageTitle).append(':').append(state.browseSelectedFilterKey)
+}
+
+@Composable
+private fun rememberGridPosition(key: String): androidx.compose.foundation.lazy.grid.LazyGridState {
+    val state = remember(key) {
+        val saved = gridPositions[key]
+        androidx.compose.foundation.lazy.grid.LazyGridState(saved?.first ?: 0, saved?.second ?: 0)
+    }
+    DisposableEffect(key, state) {
+        onDispose { gridPositions[key] = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+    }
+    return state
+}
 
 @Composable
 private fun rememberPageScrollState(key: String): androidx.compose.foundation.lazy.LazyListState {
+    val positions = if (key.startsWith("home-")) homeScrollPositions else pageScrollPositions
     val state = remember(key) {
-        val saved = pageScrollPositions[key]
+        val saved = positions[key]
         androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
     }
     DisposableEffect(key, state) {
-        onDispose { pageScrollPositions[key] = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
+        onDispose { positions[key] = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
     }
     return state
 }
@@ -3046,15 +3127,19 @@ private fun DownloadsPage(
                             else -> entry.status
                         }
                         Text(status, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (entry.status in setOf("downloading", "paused") && entry.totalBytes > 0L) {
-                            val estimatedTotal = if (entry.progress > 0f) {
+                        if (entry.status in setOf("downloading", "paused") && (entry.totalBytes > 0L || entry.expectedBytes>0L)) {
+                            val estimatedTotal = if(entry.expectedBytes>0)entry.expectedBytes else if (entry.progress > 0f) {
                                 (entry.totalBytes / (entry.progress / 100.0)).toLong()
                             } else 0L
                             val details = buildList {
                                 add("${formatBytes(entry.totalBytes)} scaricati")
-                                if (estimatedTotal > entry.totalBytes) add("su ~${formatBytes(estimatedTotal)}")
-                                if (speedBytesPerSecond > 0.0 && entry.status == "downloading") {
-                                    add("${formatBytes(speedBytesPerSecond.toLong())}/s")
+                                if (estimatedTotal > entry.totalBytes) add("su ${if(entry.expectedBytes>0)"" else "~"}${formatBytes(estimatedTotal)}")
+                                val speed=if(entry.expectedBytes>0)entry.speedBytesPerSecond else speedBytesPerSecond.toLong()
+                                if (speed > 0 && entry.status == "downloading") {
+                                    add("${formatBytes(speed)}/s")
+                                    OfflineVodPolicy.etaSeconds(entry.totalBytes,estimatedTotal,speed)?.let {
+                                        add("~${formatDuration(it*1000)} rimanenti")
+                                    }
                                 }
                             }.joinToString(" · ")
                             Text(details, style = MaterialTheme.typography.bodySmall)
@@ -3910,11 +3995,19 @@ private fun HomePage(
         .takeIf { it >= 0 } ?: rows.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0)
     val targetItemIndex = 0
     val rowFirstFocus = remember(rows.map { it.id }) { rows.map { FocusRequester() } }
-    val rowStates = remember(rows.map { it.id }) { rows.map { androidx.compose.foundation.lazy.LazyListState() } }
+    val rowStates = remember(rows.map { it.id }) { rows.map {
+        val saved = homeScrollPositions["home-mobile-row:" + it.id]
+        androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+    } }
+    DisposableEffect(rows.map { it.id }, rowStates) {
+        onDispose { rows.forEachIndexed { index, row ->
+            homeScrollPositions["home-mobile-row:" + row.id] = rowStates[index].firstVisibleItemIndex to rowStates[index].firstVisibleItemScrollOffset
+        } }
+    }
     val navigationScope = rememberCoroutineScope()
     var activeRow by remember { mutableIntStateOf(targetRowIndex) }
     val restoredCardFocus = remember { FocusRequester() }
-    val columnState = rememberLazyListState()
+    val columnState = rememberPageScrollState("home-mobile")
     LaunchedEffect(
         isTelevision,
         rows.isNotEmpty(),
@@ -4241,6 +4334,7 @@ private fun PosterCard(
                     modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)),
                 )
+                PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd), seriesCard = isContinueWatching)
                 if (item.progressFraction > 0f) {
                     LinearProgressIndicator(
                         progress = { item.progressFraction },
@@ -4283,15 +4377,12 @@ private fun PosterCard(
 }
 
 @Composable
-private fun ResultList(items: List<ContentItem>, loading: Boolean, onClick: (ContentItem) -> Unit) {
+private fun ResultList(items: List<ContentItem>, loading: Boolean, onClick: (ContentItem) -> Unit, positionKey: String) {
     if (items.isEmpty() && !loading) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Nessun contenuto trovato") }
         return
     }
-    val controls = items.filter {
-        (it.posterUrl.isBlank() && it.backdropUrl.isBlank()) ||
-            it.action in setOf("_app_macro_more", "_app_macro_sort")
-    }
+    val controls = items.filter(::isBrowseControl)
     val media = items - controls.toSet()
     Column(Modifier.fillMaxSize()) {
         if (controls.isNotEmpty()) {
@@ -4322,14 +4413,21 @@ private fun ResultList(items: List<ContentItem>, loading: Boolean, onClick: (Con
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AdaptivePosterGrid(media, loading, onClick)
+            AdaptivePosterGrid(media, loading, onClick, items.firstOrNull { it.action == "_app_macro_more" }, "mobile:$positionKey")
         }
     }
 }
 
+private fun isBrowseControl(item: ContentItem): Boolean =
+    item.channel == "_app_macro" || (
+        item.posterUrl.isBlank() && item.backdropUrl.isBlank() &&
+            item.action !in setOf("findvideos", "play", "episodios", "epmenu", "epMenu", "seasons", "get_seasons")
+    )
+
 @Composable
 private fun SearchResults(
     items: List<ContentItem>,
+    query: String,
     filter: String,
     loading: Boolean,
     onFilter: (String) -> Unit,
@@ -4372,7 +4470,7 @@ private fun SearchResults(
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AdaptivePosterGrid(shown, loading, onClick)
+            AdaptivePosterGrid(shown, loading, onClick, positionKey = "search:$query:$filter")
         }
     }
 }
@@ -4382,6 +4480,8 @@ private fun AdaptivePosterGrid(
     items: List<ContentItem>,
     loading: Boolean,
     onClick: (ContentItem) -> Unit,
+    more: ContentItem? = null,
+    positionKey: String = "grid",
 ) {
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -4391,8 +4491,11 @@ private fun AdaptivePosterGrid(
     }
     val dimensions = LocalPrippiDimensions.current
     val tablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val gridState = rememberGridPosition(positionKey)
+    BrowseAutoPaging(gridState, more, items.size, loading, onClick)
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = if (tablet) 172.dp else 142.dp),
+        state = gridState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = dimensions.screenHorizontalPadding,
@@ -4408,6 +4511,27 @@ private fun AdaptivePosterGrid(
             key = { index, item -> "${item.stableKey}:${item.action}:$index" },
         ) { _, item ->
             AdaptivePosterGridCard(item) { onClick(item) }
+        }
+    }
+}
+
+@Composable
+private fun BrowseAutoPaging(
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    more: ContentItem?,
+    count: Int,
+    loading: Boolean,
+    onClick: (ContentItem) -> Unit,
+) {
+    val session = more?.toJson()?.optString("_app_browse_session").orEmpty()
+    var lastRequested by remember(session) { mutableIntStateOf(-1) }
+    LaunchedEffect(gridState, session, count, loading, more?.rawJson) {
+        if (more == null || session.isBlank() || count == 0 || loading || lastRequested == count) return@LaunchedEffect
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
+            if (last >= (count - 24).coerceAtLeast(0) && lastRequested != count) {
+                lastRequested = count
+                onClick(more)
+            }
         }
     }
 }
@@ -4431,6 +4555,7 @@ private fun AdaptivePosterGridCard(
                     modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
                 )
+                PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd))
                 if (item.progressFraction > 0f) {
                     LinearProgressIndicator(
                         progress = { item.progressFraction },
@@ -4586,12 +4711,15 @@ private fun ContentListItem(item: ContentItem, onClick: (ContentItem) -> Unit) {
             Text(metadata.ifBlank { "Apri dettaglio" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
         leadingContent = {
-            AppImage(
-                model = item.posterUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(width = 52.dp, height = 76.dp).clip(RoundedCornerShape(6.dp)),
-            )
+            Box {
+                AppImage(
+                    model = item.posterUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(width = 52.dp, height = 76.dp).clip(RoundedCornerShape(6.dp)),
+                )
+                PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd))
+            }
         },
         trailingContent = { Icon(Icons.Default.Info, contentDescription = "Dettagli") },
         modifier = Modifier.clickable { onClick(item) },
@@ -4667,12 +4795,15 @@ private fun DetailPage(
         }
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                AppImage(
-                    model = item.posterUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.width(108.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)),
-                )
+                Box {
+                    AppImage(
+                        model = item.posterUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.width(108.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)),
+                    )
+                    PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd))
+                }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -4686,24 +4817,22 @@ private fun DetailPage(
                     ).joinToString(" · ")
                     if (facts.isNotBlank()) Text(facts, style = MaterialTheme.typography.bodyMedium)
                     if (!item.isLive) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onPlay(item, progressItem != null) },
-                                modifier = if (isTelevision) {
-                                    Modifier.focusRequester(primaryActionFocus)
-                                } else {
-                                    Modifier
-                                },
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(4.dp))
-                                Text(continueWatchingActionLabel(item, progressItem))
-                            }
-                            if ((!hasEpisodePicker || item.isEpisode) && progressItem == null) {
-                                TextButton(onClick = { onDownload(item) }) {
-                                    Icon(Icons.Default.Download, contentDescription = null)
-                                    Text(" Scarica")
-                                }
+                        Button(
+                            onClick = { onPlay(item, progressItem != null) },
+                            modifier = if (isTelevision) {
+                                Modifier.focusRequester(primaryActionFocus)
+                            } else {
+                                Modifier
+                            },
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text(continueWatchingActionLabel(item, progressItem))
+                        }
+                        if (!hasEpisodePicker || item.isEpisode) {
+                            TextButton(onClick = { onDownload(item) }) {
+                                Icon(Icons.Default.Download, contentDescription = null)
+                                Text(" Scarica")
                             }
                         }
                     }
@@ -4830,12 +4959,15 @@ private fun EpisodeRow(item: ContentItem, downloaded: Boolean, onPlay: () -> Uni
             }
         },
         leadingContent = {
-            AppImage(
-                model = item.backdropUrl.ifBlank { item.posterUrl },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(width = 112.dp, height = 64.dp).clip(RoundedCornerShape(6.dp)),
-            )
+            Box {
+                AppImage(
+                    model = item.backdropUrl.ifBlank { item.posterUrl },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(width = 112.dp, height = 64.dp).clip(RoundedCornerShape(6.dp)),
+                )
+                PosterQualityBadge(item, Modifier.align(Alignment.BottomEnd))
+            }
         },
         trailingContent = {
             Row {

@@ -590,9 +590,10 @@ class MainViewModel(
         onReady: (ContentItem, PlaybackRequest) -> Unit,
     ) = runTask {
         if (item.isLive) error("Le dirette non possono essere scaricate")
-        val playback = withContext(Dispatchers.IO) { repository.playback(item) }
+        val playback = withContext(Dispatchers.IO) { runCatching { repository.playback(item) }.getOrNull() }
+            ?: OfflineVodPolicy.alternatives(item).firstOrNull()?.sources?.firstOrNull()
             ?: error("Nessuna sorgente disponibile per il download")
-        val queue = EpisodeFlowPolicy.ordered(state.episodes)
+        val queue = EpisodeFlowPolicy.ordered(state.episodes.filter{it.continueWatchingKey==item.continueWatchingKey})
         val payload = item.toJson()
         if (item.isEpisode && EpisodeFlowPolicy.indexOf(queue, item) >= 0 &&
             queue.all { it.toJson().optBoolean("_app_episode_queue_complete", true) }) {
@@ -601,6 +602,12 @@ class MainViewModel(
             })
         }
         onReady(item.copy(rawJson = payload.toString()), playback)
+    }
+
+    fun enqueueOfflineVod(item:ContentItem,request:PlaybackRequest,onQueued:()->Unit) = runTask {
+        withContext(Dispatchers.IO){repository.enqueueOfflineVod(item,request)}
+        onQueued()
+        refreshDownloads()
     }
 
     fun openTrailer(item: ContentItem, onReady: (List<String>) -> Unit) = runTask {
@@ -805,6 +812,7 @@ class MainViewModel(
     fun openHomeItem(item: ContentItem) = showDetail(item)
 
     fun showDetail(item: ContentItem) {
+        ExperimentalTorrentAccess.prefetch(listOf(item))
         foregroundTaskJob?.cancel()
         foregroundTaskGeneration++
         val cacheKey = detailKey(item)
@@ -865,6 +873,7 @@ class MainViewModel(
             // A transient refresh failure must not erase an already loaded list.
             val retainedEpisodes = episodes.ifEmpty { usable?.episodes.orEmpty() }
             val withProgress = applyStoredProgress(retainedEpisodes)
+            ExperimentalTorrentAccess.prefetch(listOf(detailed)+withProgress)
             val season = state.selectedSeason.takeIf { it > 0 } ?: usable?.season ?: detailed.season.takeIf { it > 0 }
                 ?: saved?.contentItem()?.season?.takeIf { it > 0 }
                 ?: withProgress.firstOrNull()?.season?.takeIf { it > 0 } ?: 1
@@ -882,6 +891,7 @@ class MainViewModel(
     }
 
     fun selectSeason(season: Int) {
+        ExperimentalTorrentAccess.prefetch(state.episodes.filter{it.season==season})
         detailSnapshots[activeDetailKey]?.season = season
         state = state.copy(selectedSeason = season)
     }
@@ -893,16 +903,16 @@ class MainViewModel(
     ) = runTask {
         val saved = progressStore.find(item)
         val savedItem = saved?.contentItem()
-        val offlineTarget = if (resume && item.isSeries && !item.isEpisode) savedItem ?: item else item
+        val offlineTarget = if (resume && item.isSeries && !item.isEpisode) savedItem else item.takeUnless{it.isSeries && !it.isEpisode}
+        val pendingCompleted = resume && savedItem?.toJson()?.optBoolean("_app_offline_completed") == true
         val library = withContext(Dispatchers.IO) { runCatching { repository.downloads() }.getOrDefault(emptyList()) }
-        OfflinePlaybackPolicy.find(offlineTarget, library)?.let { offline ->
-            if (savedItem?.toJson()?.optBoolean("_app_offline_completed") == true && resume) return@let
+        offlineTarget?.takeUnless{pendingCompleted}?.let{ OfflinePlaybackPolicy.find(it, library) }?.let { offline ->
             launchOffline(offline, library, onPlayback, resume)
             return@runTask
         }
         val needsEpisodeFlow = item.isSeries || item.isEpisode ||
             item.toJson().has("_app_series_parent")
-        val currentEpisodes = EpisodeFlowPolicy.ordered(state.episodes)
+        val currentEpisodes = EpisodeFlowPolicy.ordered(state.episodes.filter{it.continueWatchingKey==item.continueWatchingKey})
         val currentQueueUsable = currentEpisodes.size > 1 &&
             (item.isSeries || EpisodeFlowPolicy.indexOf(currentEpisodes, item) >= 0 ||
                 savedItem?.let { EpisodeFlowPolicy.indexOf(currentEpisodes, it) >= 0 } == true)
@@ -921,15 +931,20 @@ class MainViewModel(
             saved = savedItem,
             orderedEpisodes = episodeQueue,
         )
-        val pendingCompleted = resume && savedItem?.toJson()?.optBoolean("_app_offline_completed") == true
         val playbackItem = if (pendingCompleted) {
             val index = EpisodeFlowPolicy.indexOf(episodeQueue, initialPlaybackItem)
             episodeQueue.getOrNull(index + 1).takeIf { index >= 0 }
                 ?: error("Impossibile individuare la puntata successiva: riapri la serie quando sei online")
         } else initialPlaybackItem
+        OfflinePlaybackPolicy.find(playbackItem,library)?.let { offline ->
+            launchOffline(offline,library,onPlayback,resume)
+            return@runTask
+        }
         val playbacks = withContext(Dispatchers.IO) { repository.playbackCandidates(playbackItem) }
         if (playbacks.isEmpty()) error("Nessuna sorgente disponibile")
-        val startMs = if (resume && !pendingCompleted) saved?.positionMs ?: playbackItem.progressMs else 0L
+        val startMs = if (resume) progressStore.find(playbackItem)?.let{
+            OfflinePlaybackPolicy.resumePosition(null,it,true)
+        } ?: if(pendingCompleted)0L else playbackItem.progressMs else 0L
         val episodeIndex = EpisodeFlowPolicy.indexOf(episodeQueue, playbackItem)
         val payload = playbackItem.toJson().apply {
             if (episodeIndex >= 0 && episodeQueue.size > 1) {

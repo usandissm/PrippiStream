@@ -7,4 +7,6 @@
     <exclude domain="file" path="diagnostics/" />
     <exclude domain="file" path="diagnostic-outbox/" />
     <exclude domain="sharedpref" path="diagnostics_delivery.xml" />
+    <exclude domain="sharedpref" path="torrent_lab_catalog.xml" />
+    <exclude domain="sharedpref" path="torrent_lab_health.xml" />
 </full-backup-content>

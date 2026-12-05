@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": {
-    "default_relative_path": "../PrippiStream-v2",
+    "default_relative_path": "../Archivio/PrippiStream-v2",
     "version_file": "addon.xml"
   },
   "engine": {

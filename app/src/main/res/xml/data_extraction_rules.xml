@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="torrent_lab_catalog.xml" />
+        <exclude domain="sharedpref" path="torrent_lab_health.xml" />
         <exclude domain="file" path="live-catalog.token" />
         <exclude domain="file" path="live-play.token" />
         <exclude domain="file" path="live-device.token" />
@@ -10,6 +12,8 @@
         <exclude domain="sharedpref" path="diagnostics_delivery.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="torrent_lab_catalog.xml" />
+        <exclude domain="sharedpref" path="torrent_lab_health.xml" />
         <exclude domain="file" path="live-catalog.token" />
         <exclude domain="file" path="live-play.token" />
         <exclude domain="file" path="live-device.token" />

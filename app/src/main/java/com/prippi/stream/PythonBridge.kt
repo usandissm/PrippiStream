@@ -192,6 +192,9 @@ object PythonBridge {
     fun detailMetadata(item: JSONObject): JSONObject =
         JSONObject(bridge.callAttr("detail_metadata_json", item.toString()).toString())
 
+    fun seriesBadgeTmdb(item: JSONObject): String =
+        bridge.callAttr("series_badge_tmdb", item.toString()).toString()
+
     fun playbackPolicyOptions(): JSONObject =
         JSONObject(bridge.callAttr("playback_policy_options_json").toString())
 

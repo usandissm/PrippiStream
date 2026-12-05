@@ -57,14 +57,29 @@ class ContentRepository {
             put("channel", item.channel)
         }, targetHeight)
 
-    fun pauseDownload(key: String) = try { PythonBridge.pauseDownload(key) } finally { DownloadLibrary.invalidate() }
+    fun enqueueOfflineVod(item:ContentItem,request:PlaybackRequest) {
+        com.prippi.stream.torrent.OfflineVodQueue.get().enqueue(item,request)
+        DownloadLibrary.invalidate()
+    }
 
-    fun resumeDownload(key: String) = try { PythonBridge.resumeDownload(key) } finally { DownloadLibrary.invalidate() }
+    fun pauseDownload(key: String) = try {
+        if(key.startsWith(OfflineVodPolicy.PREFIX))com.prippi.stream.torrent.OfflineVodQueue.get().pause(key)
+        else PythonBridge.pauseDownload(key)
+    } finally { DownloadLibrary.invalidate() }
 
-    fun removeDownload(key: String) = try { PythonBridge.removeDownload(key) } finally { DownloadLibrary.invalidate() }
+    fun resumeDownload(key: String) = try {
+        if(key.startsWith(OfflineVodPolicy.PREFIX))com.prippi.stream.torrent.OfflineVodQueue.get().resume(key)
+        else PythonBridge.resumeDownload(key)
+    } finally { DownloadLibrary.invalidate() }
+
+    fun removeDownload(key: String) = try {
+        if(key.startsWith(OfflineVodPolicy.PREFIX))com.prippi.stream.torrent.OfflineVodQueue.get().remove(key)
+        else PythonBridge.removeDownload(key)
+    } finally { DownloadLibrary.invalidate() }
 
     fun downloadPlayback(key: String): PlaybackRequest =
-        PlaybackRequest.fromJson(PythonBridge.downloadPlayback(key))
+        if(key.startsWith(OfflineVodPolicy.PREFIX))com.prippi.stream.torrent.OfflineVodQueue.get().playback(key)
+        else PlaybackRequest.fromJson(PythonBridge.downloadPlayback(key))
 
     fun channelMenu(channel: ChannelInfo): List<ContentItem> {
         val items = PythonBridge.channelCall(channel.id, "mainlist", org.json.JSONObject())

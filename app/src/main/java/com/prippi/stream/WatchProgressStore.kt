@@ -61,7 +61,10 @@ class WatchProgressStore(context: Context, profileOverride: String? = null) {
             .put("item", JSONObject(entry.rawJson)).put("position_ms", entry.positionMs)
             .put("duration_ms", entry.durationMs).put("updated_at", entry.updatedAt)) } })
         val deletions = JSONObject(prefs.getString("profile_deletions", "{}").orEmpty())
-        put("deletions", JSONArray().apply { deletions.keys().forEach { put(deletions.getJSONObject(it)) } })
+        put("deletions", JSONArray().apply { deletions.keys().forEach {
+            val entry=deletions.getJSONObject(it)
+            put(JSONObject(entry.toString()).put("item",JSONObject(ContinueWatchingPolicy.cleanMetadata(entry.getJSONObject("item").toString()))))
+        } })
     }.toString()
 
     /** Compare-and-apply: never overwrite a save/remove made while HTTP was in flight. */
@@ -145,6 +148,7 @@ class WatchProgressStore(context: Context, profileOverride: String? = null) {
     fun advanceTo(item: ContentItem, synchronous: Boolean = false) {
         if (item.isLive || !item.isEpisode) return
         val all = readAll().toMutableMap()
+        if(all[item.continueWatchingKey]?.let{ContinueWatchingPolicy.sameEpisode(it.rawJson,item)}==true)return
         all[item.continueWatchingKey] = WatchProgress(
             key = item.continueWatchingKey,
             rawJson = ContinueWatchingPolicy.cleanMetadata(item.rawJson),
@@ -311,7 +315,7 @@ class WatchProgressStore(context: Context, profileOverride: String? = null) {
             .trim().lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), " ")
         const val PREFS = "prippi_watch_progress"
         const val KEY_ENTRIES = "entries_v1"
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 3
         const val MAX_ITEMS = 30
         const val MIN_PROGRESS_MS = 10_000L
     }
