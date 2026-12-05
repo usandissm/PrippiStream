@@ -14,8 +14,18 @@ class SearchScopeTest(unittest.TestCase):
         text = ast.get_source_segment(source, function)
         self.assertIn("channels = ('raiplay', 'mediasetplay', 'la7')", text)
         self.assertNotIn('_onepiece_curate(', text)
-        self.assertIn("_app_search_bridge_version', 0) == 5", text)
+        self.assertIn("_app_search_bridge_version', 0) == 6", text)
         self.assertLess(text.index('pool.submit(fetch_official'), text.index('sc.get_data('))
+
+    def test_raiplay_exact_program_is_not_swallowed_by_spinoff(self):
+        import re
+        path = ROOT / 'Android/app/src/main/python/engine/channels/raiplay.py'
+        fn = next(node for node in ast.parse(path.read_text(encoding='utf-8')).body
+                  if isinstance(node, ast.FunctionDef) and node.name == 'relevant_search_cards')
+        scope = {'re': re}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), 'exec'), scope)
+        cards = [{'titolo': title} for title in ('Belve Crime', 'Le belle estati', 'Belve')]
+        self.assertEqual(scope['relevant_search_cards'](cards, 'Belve'), [cards[2], cards[0]])
 
     def test_kodi_global_search_has_only_official_extras(self):
         source = (ROOT / 'Kodi/platformcode/prippihome.py').read_text(encoding='utf-8-sig')

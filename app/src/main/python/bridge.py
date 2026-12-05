@@ -1244,7 +1244,7 @@ def global_search(text, timeout=18):
     # Condivide anche la cache finale dell'addon: stessi payload e stessa TTL.
     cache_hit, cached = prippihome._search_final_cache_get(query)
     if cache_hit and cached and all(
-            getattr(item, '_app_search_bridge_version', 0) == 5 for item in cached):
+            getattr(item, '_app_search_bridge_version', 0) == 6 for item in cached):
         return _items_to_list(cached)[:120]
 
     def valid_thumb(item):
@@ -1263,11 +1263,12 @@ def global_search(text, timeout=18):
     channels = ('raiplay', 'mediasetplay', 'la7')
     def fetch_official(channel_id):
         module = __import__('channels.%s' % channel_id, fromlist=[channel_id])
-        hit, raw = prippihome._search_provider_cache_get(channel_id, query)
+        cache_key = 'raiplay_relevant_v1' if channel_id == 'raiplay' else channel_id
+        hit, raw = prippihome._search_provider_cache_get(cache_key, query)
         if not hit or not raw:
-            raw = list(module.search(Item(channel=channel_id), query) or [])
+            raw = list(module.search(Item(channel=channel_id, _app_relevant_search=channel_id == 'raiplay'), query) or [])
             if raw:
-                prippihome._search_provider_cache_put(channel_id, query, raw)
+                prippihome._search_provider_cache_put(cache_key, query, raw)
         return raw
     pool = ThreadPoolExecutor(max_workers=3)
     official = {channel: pool.submit(fetch_official, channel) for channel in channels}
@@ -1518,7 +1519,7 @@ def global_search(text, timeout=18):
         deduped.append(item)
 
     for item in deduped:
-        item._app_search_bridge_version = 5
+        item._app_search_bridge_version = 6
     if not pending and all(not f.cancelled() and f.exception() is None and f.result() for f in official.values()):
         prippihome._search_final_cache_put(query, deduped)
     return _items_to_list(deduped)[:120]
