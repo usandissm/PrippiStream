@@ -1,0 +1,2 @@
+SKY e SPORT LIVE usano il catalogo verificato dalla VM, senza controlli preventivi sull'app.
+Ripristinata la ricerca in parallelo dei cataloghi ufficiali, mantenendo la priorità ai risultati principali.
