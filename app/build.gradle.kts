@@ -35,6 +35,7 @@ val prippiAbis = providers.gradleProperty("prippiAbis")
     ?.takeIf(List<String>::isNotEmpty)
     ?: listOf("armeabi-v7a", "arm64-v8a")
 val qualityChecks = providers.gradleProperty("prippiQualityChecks").map{it.toBoolean()}.getOrElse(false)
+val youtubeRuntime = layout.buildDirectory.dir("generated/youtubeRuntime")
 val diagnosticsRelayUrl = providers.gradleProperty("prippiDiagnosticsRelayUrl")
     .orElse(providers.environmentVariable("PRIPPI_DIAGNOSTICS_RELAY_URL"))
     .getOrElse("")
@@ -73,8 +74,8 @@ android {
         applicationId = "com.prippi.stream"
         minSdk = 24
         targetSdk = 34
-        versionCode = 118
-        versionName = "0.9.63"
+        versionCode = 119
+        versionName = "0.9.64"
         buildConfigField("String", "PRIVATE_LIVE_CATALOG", "\"\"")
         buildConfigField("String", "PRIVATE_LIVE_PLAY", "\"\"")
         buildConfigField("boolean", "TORRENT_LAB", "false")
@@ -133,6 +134,7 @@ android {
     // Shared production VOD reader/runtime. Forum browser/diagnostic Activity
     // remain exclusively under src/torrentLab and never enter release APKs.
     sourceSets.getByName("main").java.srcDir("src/vod/java")
+    if (!qualityChecks) sourceSets.getByName("main").jniLibs.srcDir(youtubeRuntime)
     if(qualityChecks) {
         sourceSets.getByName("release").java.srcDir("src/localQualityChecks/java")
         sourceSets.getByName("release").manifest.srcFile("src/localQualityChecks/AndroidManifest.xml")
@@ -159,11 +161,25 @@ android {
         ignoreAssetsPattern = "iptv_accounts.json:iptv_catalog.json"
     }
     packaging {
+        jniLibs.useLegacyPackaging = true // The QuickJS executable needs a real native-library path.
         resources.excludes += setOf("META-INF/*", "**/*.md", "**/*.txt")
         // The isolated selector fixture never plays video or starts Python.
         // Exclude native code so its UI tests do not trigger 16 KB warnings.
         if(qualityChecks)jniLibs.excludes += "**/*.so"
     }
+}
+
+if (!qualityChecks) {
+    val buildYoutubeRuntime = tasks.register<Exec>("buildYoutubeRuntime") {
+        val script = rootProject.file("tools/build_youtube_runtime.py")
+        val work = layout.buildDirectory.dir("youtubeRuntimeWork")
+        inputs.file(script)
+        inputs.property("abis", prippiAbis.joinToString(","))
+        outputs.dir(youtubeRuntime)
+        commandLine("python", script, android.sdkDirectory, work.get().asFile,
+            youtubeRuntime.get().asFile, prippiAbis.joinToString(","))
+    }
+    tasks.named("preBuild").configure { dependsOn(buildYoutubeRuntime) }
 }
 
 // Config Chaquopy (Kotlin DSL): blocco separato, NON dentro android.defaultConfig.
@@ -174,6 +190,8 @@ chaquopy {
             install("requests")
             install("pycryptodome")   // AES veloce -> download rapidi (download_crypto lo preferisce)
             install("Pillow")         // decodifica il captcha WebP corrente di Maxstream/uprot
+            install("yt-dlp==2026.12.6")
+            install("yt-dlp-ejs==0.9.0")
         }
     }
 }

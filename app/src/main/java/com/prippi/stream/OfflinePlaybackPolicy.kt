@@ -68,6 +68,10 @@ internal class OfflineWatchStore(context: Context, profile: String = "") {
         JSONObject(prefs.getString(key, "").orEmpty())
     }.getOrNull()
 
+    fun remove(key: String) {
+        prefs.edit().remove(key).apply()
+    }
+
     fun save(key: String, position: Long, duration: Long, synchronous: Boolean) {
         if (key.isBlank()) return
         val record = JSONObject().put("position", position.coerceAtLeast(0))

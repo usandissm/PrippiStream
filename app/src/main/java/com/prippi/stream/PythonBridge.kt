@@ -40,6 +40,10 @@ object PythonBridge {
         // runtime_dir = cartella dati copiata; import dei .py da Chaquopy (sys.path nel bridge).
         bridge.callAttr("init", runtimeDir.absolutePath, dataDir, null)
         bridge.callAttr("configure_sc_access", BuildConfig.SC_ACCESS_ENDPOINT, BuildConfig.SC_ACCESS_CLIENT_KEY)
+        if (!DeviceProfile.detect(context).isTelevision) {
+            py.getModule("youtube_download").callAttr("configure",
+                File(context.applicationInfo.nativeLibraryDir, "libprippi_qjs.so").absolutePath)
+        }
         initialized = true
     }
 
@@ -244,6 +248,17 @@ object PythonBridge {
 
     fun enqueueDownload(item: JSONObject, targetHeight: Int = 0): JSONObject =
         JSONObject(bridge.callAttr("download_enqueue_json", item.toString(), targetHeight).toString())
+
+    fun inspectYoutube(link: String): YoutubeDownloadOptions {
+        val result = JSONObject(py.getModule("youtube_download").callAttr("preview_json", link).toString())
+        val heights = result.getJSONArray("heights")
+        return YoutubeDownloadOptions(result.getString("id"), result.getString("title"),
+            List(heights.length()) { heights.getInt(it) })
+    }
+
+    fun enqueueYoutube(options: YoutubeDownloadOptions, height: Int) {
+        bridge.callAttr("youtube_enqueue_json", options.id, options.title, height)
+    }
 
     fun enqueueResolvedDownload(
         item: JSONObject,

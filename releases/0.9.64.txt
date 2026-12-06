@@ -1,0 +1,3 @@
+Android mobile: nella schermata Download puoi aggiungere un tuo video da YouTube e scegliere tra le qualità compatibili disponibili.
+I video salvati si riproducono offline, mantengono la posizione in Continua a guardare sul dispositivo e si eliminano con conferma.
+La nuova funzione è sperimentale; l'interfaccia Android TV non cambia.
