@@ -1912,6 +1912,25 @@ def download_enqueue(item_dict, target_height=0):
     return _jsonable(downloads_db.get(key) or {'key': key, 'status': 'queued'})
 
 
+def youtube_enqueue_json(identity, title, height):
+    init()
+    from core.item import Item
+    from platformcode import download_manager, downloads_db
+    from youtube_download import VIDEO_ID, watch_url
+    if not VIDEO_ID.fullmatch(identity) or not 1 <= int(height) <= 4320:
+        raise ValueError('Video o qualità non valida.')
+    item = Item(channel='youtube_download', id=identity, contentType='movie',
+                title=title, fulltitle=title, url=watch_url(identity),
+                thumbnail='https://i.ytimg.com/vi/' + identity + '/hqdefault.jpg',
+                _app_youtube_height=int(height))
+    key = download_manager._entry_from_item(item)['key']
+    existing = downloads_db.get(key) or {}
+    if existing.get('status') in ('paused', 'error'):
+        return json.dumps(download_resume(key), ensure_ascii=False)
+    download_manager.get_manager().enqueue(item, int(height), protection='none')
+    return json.dumps({'key': key}, ensure_ascii=False)
+
+
 def download_enqueue_resolved(item_dict, media_url, headers=None, target_height=0,
                               subtitle_urls=None):
     """Accoda usando la playlist già autorizzata dal WebView Android."""

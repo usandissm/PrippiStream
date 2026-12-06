@@ -57,7 +57,9 @@ class WatchProgressStore(context: Context, profileOverride: String? = null) {
             check(row.getString("key").isNotBlank()) { "CW locali non leggibili" }
             JSONObject(row.getString("item"))
         }
-        put("entries", JSONArray().apply { readAll().values.forEach { entry -> put(JSONObject()
+        put("entries", JSONArray().apply { readAll().values.filterNot {
+            JSONObject(it.rawJson).optString("channel") == "youtube_download"
+        }.forEach { entry -> put(JSONObject()
             .put("item", JSONObject(entry.rawJson)).put("position_ms", entry.positionMs)
             .put("duration_ms", entry.durationMs).put("updated_at", entry.updatedAt)) } })
         val deletions = JSONObject(prefs.getString("profile_deletions", "{}").orEmpty())
@@ -77,7 +79,8 @@ class WatchProgressStore(context: Context, profileOverride: String? = null) {
             WatchProgress(item.continueWatchingKey, ContinueWatchingPolicy.cleanMetadata(item.rawJson),
                 row.optLong("position_ms"), row.optLong("duration_ms"), row.optLong("updated_at"))
         }
-        return writeAll(ContinueWatchingPolicy.normalizeProgress(imported).take(MAX_ITEMS),
+        val localVideos = readAll().values.filter { JSONObject(it.rawJson).optString("channel") == "youtube_download" }
+        return writeAll(ContinueWatchingPolicy.normalizeProgress(imported + localVideos).take(MAX_ITEMS),
             synchronous = true, clearDeletions = true)
     }
 
@@ -167,7 +170,7 @@ class WatchProgressStore(context: Context, profileOverride: String? = null) {
         val all = readAll().toMutableMap()
         val removed = all.remove(key)
         if (removed != null) {
-            if (profileName.isNotBlank()) {
+            if (profileName.isNotBlank() && JSONObject(removed.rawJson).optString("channel") != "youtube_download") {
                 val deletions = runCatching { JSONObject(prefs.getString("profile_deletions", "{}").orEmpty()) }
                     .getOrDefault(JSONObject())
                 deletions.put(key, JSONObject().put("item", JSONObject(removed.rawJson)).put("deleted", true)

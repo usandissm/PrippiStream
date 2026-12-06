@@ -17,6 +17,7 @@ import re
 import ssl
 import socket as _socket
 import threading
+import time
 
 try:
     from urllib.parse import urlsplit as _urlsplit
@@ -1005,6 +1006,9 @@ class DownloadManager(object):
         page_url = item.url
         channel = (getattr(item, 'channel', '') or '')
 
+        if channel == 'youtube_download':
+            return self._run_youtube(job, key, entry, page_url, cancel_evt)
+
         # Full resolve (channel-aware): video variants + separate audio + subs.
         info = probe_tracks(page_url, channel=channel, item=item)
         variants = info.get('variants') or []
@@ -1117,6 +1121,71 @@ class DownloadManager(object):
         if not v:
             raise RuntimeError('no variant on re-resolve')
         return v['url'], hdrs or _default_headers(v['url'])
+
+    def _run_youtube(self, job, key, entry, page_url, cancel_evt):
+        from core import file_downloader
+        from tempfile import TemporaryDirectory
+        from youtube_download import resolve
+        height = job['target_height']
+        path = os.path.join(_download_dir(), key + '.mp4')
+        downloads_db.update_fields(key, file_path=path, quality='%dp' % height, bundle=False)
+        try:
+            with TemporaryDirectory(prefix=key + '-', dir=_download_dir()) as work:
+                for attempt in range(2):
+                    source = resolve(page_url, height)
+                    audio = source['audio']
+
+                    def download(track, kind, low, high):
+                        last = [0.]
+                        track_id = re.sub(r'[^A-Za-z0-9_-]', '', track['format_id'])
+                        target = os.path.join(work, kind + '-' + track_id + '.mp4')
+                        def update(done, total, _bytes):
+                            now = time.monotonic()
+                            if now - last[0] >= .75 or (total and done >= total):
+                                last[0] = now
+                                fraction = min(1., done / total) if total else 0
+                                downloads_db.update_fields(key, progress=round(low + (high - low) * fraction, 1),
+                                                           total_bytes=already + done)
+                        file_downloader.download_file(track['url'], track['headers'], target,
+                                                      progress_cb=update, cancel_evt=cancel_evt,
+                                                      resume_key=key + ':' + str(height) + ':' + kind + ':' + track_id)
+                        return target
+
+                    already = 0
+                    try:
+                        video_path = download(source, 'video', 0, 85 if audio else 99)
+                        if audio:
+                            already = os.path.getsize(video_path)
+                            audio_path = download(audio, 'audio', 85, 98)
+                        break
+                    except file_downloader.DownloadCancelled:
+                        raise
+                    except Exception as exc:
+                        if _is_network_unavailable_error(exc):
+                            raise hls_downloader.NetworkUnavailableError('network unavailable') from None
+                        if attempt or not (getattr(exc, 'code', None) in (401, 403, 410)
+                                           or any(code in str(exc) for code in ('401', '403', '410'))):
+                            raise RuntimeError('Trasferimento YouTube non riuscito.') from None
+                if cancel_evt.is_set():
+                    raise file_downloader.DownloadCancelled()
+                from java import jclass
+                muxer = jclass('com.prippi.stream.YoutubeMp4Muxer')
+                if audio:
+                    output = os.path.join(work, 'output.mp4')
+                    muxer.mux(video_path, audio_path, output)
+                else:
+                    output = video_path
+                muxer.validate(output)
+                if cancel_evt.is_set():
+                    raise file_downloader.DownloadCancelled()
+                os.replace(output, path)
+            downloads_db.update_fields(key, status='done', progress=100.0,
+                                       total_bytes=os.path.getsize(path))
+            self._notify_done(entry)
+        except file_downloader.DownloadCancelled:
+            downloads_db.update_fields(key, status='paused', progress=0., total_bytes=0)
+        finally:
+            self._cancels.pop(key, None)
 
     def _run_file(self, job, key, entry, url, headers, out_dir, fname,
                   quality_lbl, cipher, cancel_evt):
@@ -1432,6 +1501,12 @@ def _entry_from_item(item):
     title = (getattr(item, 'fulltitle', '') or getattr(item, 'show', '') or
              getattr(item, 'contentTitle', '') or getattr(item, 'title', '') or '')
     title = re.sub(r'\[/?[A-Za-z][^\]]*\]', '', title).strip()
+    if getattr(item, 'channel', '') == 'youtube_download':
+        return {
+            'key': 'dlyt_' + item.id, 'type': 'movie', 'channel': 'youtube_download',
+            'title': title or 'Video YouTube', 'show_title': '', 'show_key': '',
+            'season': 0, 'episode': 0, 'thumbnail': getattr(item, 'thumbnail', '') or '',
+        }
     if ct == 'episode':
         season = int(getattr(item, 'contentSeason', 0) or 0)
         episode = int(getattr(item, 'contentEpisodeNumber', 0) or

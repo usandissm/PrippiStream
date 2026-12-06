@@ -657,8 +657,30 @@ class MainViewModel(
     }
 
     fun removeDownload(entry: DownloadEntry) = runTask {
-        withContext(Dispatchers.IO) { repository.removeDownload(entry.key) }
+        val youtube = withContext(Dispatchers.IO) {
+            val content = if (entry.key.startsWith("dlyt_")) repository.downloadContent(entry) else null
+            repository.removeDownload(entry.key)
+            content
+        }
+        if (entry.key.startsWith("dlyt_")) {
+            progressStore.offlineStore.remove(entry.key)
+            youtube?.let(::removeProgress)
+        }
         state = state.copy(downloads = withContext(Dispatchers.IO) { repository.downloads() })
+    }
+
+    suspend fun inspectYoutube(link: String): YoutubeDownloadOptions {
+        engineReadySignal.await()
+        return withContext(Dispatchers.IO) { PythonBridge.inspectYoutube(link) }
+    }
+
+    fun enqueueYoutube(options: YoutubeDownloadOptions, height: Int, onQueued: () -> Unit) = runTask {
+        withContext(Dispatchers.IO) {
+            PythonBridge.enqueueYoutube(options, height)
+            DownloadLibrary.invalidate()
+        }
+        onQueued()
+        refreshDownloads()
     }
 
     fun playDownload(entry: DownloadEntry, onPlayback: (ContentItem, List<PlaybackRequest>, Long) -> Unit) = runTask {
@@ -824,7 +846,7 @@ class MainViewModel(
     fun openHomeItem(item: ContentItem) = showDetail(item)
 
     fun showDetail(item: ContentItem) {
-        ExperimentalTorrentAccess.prefetch(listOf(item))
+        if (item.channel != "youtube_download") ExperimentalTorrentAccess.prefetch(listOf(item))
         foregroundTaskJob?.cancel()
         foregroundTaskGeneration++
         val cacheKey = detailKey(item)
@@ -849,6 +871,7 @@ class MainViewModel(
             returnTitle = if (state.page == AppPage.DETAIL) state.returnTitle else state.pageTitle,
             error = null,
         )
+        if (item.channel == "youtube_download") return
         if (item.toJson().optString("_app_offline_download_key").isNotBlank()) {
             val queue = item.toJson().optJSONArray("_app_episode_queue")
             val episodes = if (queue == null) emptyList() else (0 until queue.length()).mapNotNull { index ->
@@ -922,6 +945,7 @@ class MainViewModel(
             launchOffline(offline, library, onPlayback, resume)
             return@runTask
         }
+        if (item.channel == "youtube_download") error("Il video non è più disponibile nei download di questo dispositivo.")
         val needsEpisodeFlow = item.isSeries || item.isEpisode ||
             item.toJson().has("_app_series_parent")
         val currentEpisodes = EpisodeFlowPolicy.ordered(state.episodes.filter{it.continueWatchingKey==item.continueWatchingKey})

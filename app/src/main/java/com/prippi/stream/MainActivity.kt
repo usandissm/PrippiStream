@@ -941,10 +941,13 @@ private fun PrippiApp(
                     },
                 )
                     }
-                AppPage.DOWNLOADS -> DownloadsPage(
+                AppPage.DOWNLOADS -> {
+                    var addYoutube by rememberSaveable { mutableStateOf(false) }
+                    DownloadsPage(
                     entries = state.downloads,
                     loading = state.loading || state.downloadsLoading,
                     isTelevision = false,
+                    onAddYoutube = { addYoutube = true },
                     onPlay = { model.playDownload(it, playOffline) },
                     onPause = model::pauseDownload,
                     onResume = {
@@ -955,7 +958,16 @@ private fun PrippiApp(
                         model.resumeDownload(it)
                     },
                     onRemove = model::removeDownload,
-                )
+                    )
+                    if (addYoutube) YoutubeDownloadDialog(
+                        inspect = model::inspectYoutube,
+                        enqueue = { options, height ->
+                            PythonBridge.syncDownloadNetwork(context)
+                            model.enqueueYoutube(options, height) { DownloadForegroundService.start(context) }
+                        },
+                        dismiss = { addYoutube = false },
+                    )
+                }
                 AppPage.BROWSE -> ResultList(state.browseItems, state.loading, model::openBrowseItem, browsePositionKey(state))
                 AppPage.SETTINGS -> SettingsPage(state.settings, model::updateSetting,
                     state.profileName, state.profileStatus, state.profileBusy, model::changeProfile, state.profileError)
@@ -3043,6 +3055,7 @@ private fun DownloadsPage(
     entries: List<DownloadEntry>,
     loading: Boolean,
     isTelevision: Boolean = false,
+    onAddYoutube: (() -> Unit)? = null,
     onPlay: (DownloadEntry) -> Unit,
     onPause: (DownloadEntry) -> Unit,
     onResume: (DownloadEntry) -> Unit,
@@ -3099,6 +3112,9 @@ private fun DownloadsPage(
                 Spacer(Modifier.height((8f * scale).dp))
                 Text("Non hai ancora scaricato contenuti")
                 Text("Apri un film o un episodio e premi Scarica", style = MaterialTheme.typography.bodySmall)
+                if (!isTelevision && onAddYoutube != null) {
+                    Button(onClick = onAddYoutube) { Text("Aggiungi da YouTube") }
+                }
                 Text(
                     freeLabel,
                     style = MaterialTheme.typography.bodySmall,
@@ -3109,6 +3125,11 @@ private fun DownloadsPage(
         return
     }
     LazyColumn(Modifier.fillMaxSize().focusGroup(), state = rememberPageScrollState("downloads")) {
+        if (!isTelevision && onAddYoutube != null) item(key = "download-add-youtube") {
+            Button(onClick = onAddYoutube, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("Aggiungi da YouTube")
+            }
+        }
         item(key = "download-storage") {
             ListItem(
                 headlineContent = { Text("Spazio disponibile") },
@@ -4807,6 +4828,7 @@ private fun DetailPage(
     val hasEpisodePicker = item.isSeries || episodes.isNotEmpty()
     var plotExpanded by rememberSaveable(item.stableKey) { mutableStateOf(false) }
     val displayPlot = overview.ifBlank { item.plot }
+    val importedYoutube = item.channel == "youtube_download"
     val primaryActionFocus = remember { FocusRequester() }
     LaunchedEffect(isTelevision, item.stableKey, hasEpisodePicker) {
         if (isTelevision) {
@@ -4865,14 +4887,14 @@ private fun DetailPage(
                             Spacer(Modifier.width(4.dp))
                             Text(continueWatchingActionLabel(item, progressItem))
                         }
-                        if (!hasEpisodePicker || item.isEpisode) {
+                        if (!importedYoutube && (!hasEpisodePicker || item.isEpisode)) {
                             TextButton(onClick = { onDownload(item) }) {
                                 Icon(Icons.Default.Download, contentDescription = null)
                                 Text(" Scarica")
                             }
                         }
                     }
-                    TextButton(
+                    if (!importedYoutube) TextButton(
                         onClick = { onTrailer(item) },
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
