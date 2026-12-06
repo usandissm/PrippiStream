@@ -92,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 119' in gradle
-assert 'versionName = "0.9.64"' in gradle
+assert 'versionCode = 120' in gradle
+assert 'versionName = "0.9.65"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle

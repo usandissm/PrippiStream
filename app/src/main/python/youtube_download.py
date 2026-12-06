@@ -2,11 +2,16 @@
 import json
 import os
 import re
+import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}\Z')
 HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'}
 _runtime = ''
+_previews = {}
+_preview_lock = threading.Lock()
+_PREVIEW_TTL = 90
 
 
 def configure(runtime):
@@ -98,16 +103,28 @@ def _inspect(identity):
 def preview_json(link):
     identity = video_id(link)
     result, options = _inspect(identity)
+    with _preview_lock:
+        _previews.pop(identity, None)
+        if len(_previews) >= 8:
+            _previews.pop(next(iter(_previews)))
+        _previews[identity] = (time.monotonic(), options)
     return json.dumps({'id': identity, 'title': (result.get('title') or 'Video YouTube')[:240],
                        'heights': sorted(options, reverse=True)}, ensure_ascii=False)
 
 
-def resolve(link, height):
-    _, options = _inspect(video_id(link))
+def resolve(link, height, fresh=False):
+    identity = video_id(link)
+    options = None
+    with _preview_lock:
+        preview = _previews.get(identity)
+        if not fresh and preview and time.monotonic() - preview[0] < _PREVIEW_TTL:
+            options = preview[1]
+    if options is None:
+        _, options = _inspect(identity)
     if height not in options:
         raise ValueError('La qualità scelta non è più disponibile.')
     video, audio = options[height]
     def track(row):
         return {'format_id': str(row.get('format_id') or ''), 'url': row['url'],
-                'headers': row.get('http_headers') or {}}
+                'headers': row.get('http_headers') or {}, 'size': row.get('filesize') or 0}
     return {'height': height, **track(video), 'audio': track(audio) if audio else None}

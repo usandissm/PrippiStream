@@ -17,7 +17,6 @@ import re
 import ssl
 import socket as _socket
 import threading
-import time
 
 try:
     from urllib.parse import urlsplit as _urlsplit
@@ -1123,66 +1122,55 @@ class DownloadManager(object):
         return v['url'], hdrs or _default_headers(v['url'])
 
     def _run_youtube(self, job, key, entry, page_url, cancel_evt):
-        from core import file_downloader
         from tempfile import TemporaryDirectory
         from youtube_download import resolve
+        from youtube_transfer import Cancelled, download
         height = job['target_height']
         path = os.path.join(_download_dir(), key + '.mp4')
         downloads_db.update_fields(key, file_path=path, quality='%dp' % height, bundle=False)
         try:
             with TemporaryDirectory(prefix=key + '-', dir=_download_dir()) as work:
+                completed = set()
+
+                def progress(written, expected):
+                    percent = min(98., 98. * written / expected) if expected else 0.
+                    downloads_db.update_fields(key, progress=round(percent, 1),
+                                               total_bytes=written, expected_bytes=expected)
+
                 for attempt in range(2):
-                    source = resolve(page_url, height)
-                    audio = source['audio']
-
-                    def download(track, kind, low, high):
-                        last = [0.]
-                        track_id = re.sub(r'[^A-Za-z0-9_-]', '', track['format_id'])
-                        target = os.path.join(work, kind + '-' + track_id + '.mp4')
-                        def update(done, total, _bytes):
-                            now = time.monotonic()
-                            if now - last[0] >= .75 or (total and done >= total):
-                                last[0] = now
-                                fraction = min(1., done / total) if total else 0
-                                downloads_db.update_fields(key, progress=round(low + (high - low) * fraction, 1),
-                                                           total_bytes=already + done)
-                        file_downloader.download_file(track['url'], track['headers'], target,
-                                                      progress_cb=update, cancel_evt=cancel_evt,
-                                                      resume_key=key + ':' + str(height) + ':' + kind + ':' + track_id)
-                        return target
-
-                    already = 0
                     try:
-                        video_path = download(source, 'video', 0, 85 if audio else 99)
-                        if audio:
-                            already = os.path.getsize(video_path)
-                            audio_path = download(audio, 'audio', 85, 98)
+                        if cancel_evt.is_set():
+                            raise Cancelled()
+                        source = resolve(page_url, height, fresh=bool(attempt))
+                        video_path, audio_path = download(source, work, progress, cancel_evt, completed)
                         break
-                    except file_downloader.DownloadCancelled:
+                    except (Cancelled, ValueError):
                         raise
                     except Exception as exc:
+                        if cancel_evt.is_set():
+                            raise Cancelled() from None
                         if _is_network_unavailable_error(exc):
                             raise hls_downloader.NetworkUnavailableError('network unavailable') from None
                         if attempt or not (getattr(exc, 'code', None) in (401, 403, 410)
                                            or any(code in str(exc) for code in ('401', '403', '410'))):
                             raise RuntimeError('Trasferimento YouTube non riuscito.') from None
                 if cancel_evt.is_set():
-                    raise file_downloader.DownloadCancelled()
+                    raise Cancelled()
                 from java import jclass
                 muxer = jclass('com.prippi.stream.YoutubeMp4Muxer')
-                if audio:
+                if audio_path:
                     output = os.path.join(work, 'output.mp4')
                     muxer.mux(video_path, audio_path, output)
                 else:
                     output = video_path
                 muxer.validate(output)
                 if cancel_evt.is_set():
-                    raise file_downloader.DownloadCancelled()
+                    raise Cancelled()
                 os.replace(output, path)
             downloads_db.update_fields(key, status='done', progress=100.0,
                                        total_bytes=os.path.getsize(path))
             self._notify_done(entry)
-        except file_downloader.DownloadCancelled:
+        except Cancelled:
             downloads_db.update_fields(key, status='paused', progress=0., total_bytes=0)
         finally:
             self._cancels.pop(key, None)

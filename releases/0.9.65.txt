@@ -1,0 +1,1 @@
+Android mobile: i download da YouTube partono senza una seconda verifica quando il link è ancora valido. Se audio e video sono separati, ora vengono scaricati in parallelo.
