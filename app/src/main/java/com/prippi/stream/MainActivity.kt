@@ -21,7 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.Image
 import androidx.compose.animation.animateContentSize
@@ -1234,15 +1234,16 @@ private fun TelevisionRail(
     onSettings: () -> Unit,
 ) {
     val dimensions = LocalPrippiDimensions.current
-    val scale = dimensions.uiScale
     val homeFocus = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
     val browseFocus = remember { FocusRequester() }
     val liveFocus = remember { FocusRequester() }
     val downloadsFocus = remember { FocusRequester() }
     val settingsFocus = remember { FocusRequester() }
+    BoxWithConstraints(Modifier.width(dimensions.railWidth).fillMaxHeight()) {
+    val scale = minOf(dimensions.uiScale, maxHeight.value / 600f)
     Column(
-        Modifier.width(dimensions.railWidth).fillMaxSize()
+        Modifier.fillMaxSize()
             .focusGroup()
             .background(Color(0xF20B1119))
             .padding(vertical = (12f * scale).dp, horizontal = (12f * scale).dp),
@@ -1265,16 +1266,17 @@ private fun TelevisionRail(
             )
         }
         Spacer(Modifier.height((4f * scale).dp))
-        TelevisionRailButton(Icons.Default.Home, "Home", selected == AppPage.HOME, onHome, Modifier.focusRequester(homeFocus).focusProperties { down = searchFocus })
-        TelevisionRailButton(Icons.Default.Search, "Cerca", searchSelected, onSearch, Modifier.focusRequester(searchFocus).focusProperties { up = homeFocus; down = browseFocus })
-        TelevisionRailButton(Icons.Default.List, "Sfoglia", selected == AppPage.CHANNELS, onBrowse, Modifier.focusRequester(browseFocus).focusProperties { up = searchFocus; down = liveFocus })
-        TelevisionRailButton(Icons.Default.LiveTv, "Live", selected == AppPage.LIVE, onLive, Modifier.focusRequester(liveFocus).focusProperties { up = browseFocus; down = downloadsFocus })
+        TelevisionRailButton(Icons.Default.Home, "Home", selected == AppPage.HOME, onHome, Modifier.focusRequester(homeFocus).focusProperties { down = searchFocus }, scale = scale)
+        TelevisionRailButton(Icons.Default.Search, "Cerca", searchSelected, onSearch, Modifier.focusRequester(searchFocus).focusProperties { up = homeFocus; down = browseFocus }, scale = scale)
+        TelevisionRailButton(Icons.Default.List, "Sfoglia", selected == AppPage.CHANNELS, onBrowse, Modifier.focusRequester(browseFocus).focusProperties { up = searchFocus; down = liveFocus }, scale = scale)
+        TelevisionRailButton(Icons.Default.LiveTv, "Live", selected == AppPage.LIVE, onLive, Modifier.focusRequester(liveFocus).focusProperties { up = browseFocus; down = downloadsFocus }, scale = scale)
         TelevisionRailButton(
             Icons.Default.Download,
             "Download",
             selected == AppPage.DOWNLOADS,
             onDownloads,
             Modifier.focusRequester(downloadsFocus).focusProperties { up = liveFocus; down = settingsFocus },
+            scale = scale,
         )
         Spacer(Modifier.weight(1f))
         TelevisionRailButton(
@@ -1284,7 +1286,9 @@ private fun TelevisionRail(
             onSettings,
             showLabel = false,
             modifier = Modifier.focusRequester(settingsFocus).focusProperties { up = downloadsFocus },
+            scale = scale,
         )
+    }
     }
 }
 
@@ -1296,9 +1300,9 @@ private fun TelevisionRailButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showLabel: Boolean = true,
+    scale: Float,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale = LocalPrippiDimensions.current.uiScale
     Column(
         modifier.width((80f * scale).dp)
             .onFocusChanged { focused = it.isFocused }
@@ -1328,7 +1332,16 @@ private fun TelevisionRailButton(
         )
         if (showLabel) {
             Spacer(Modifier.height((2f * scale).dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            val labelStyle = MaterialTheme.typography.labelSmall
+            val labelScale = scale / LocalPrippiDimensions.current.uiScale
+            Text(
+                label,
+                style = labelStyle.copy(
+                    fontSize = labelStyle.fontSize * labelScale,
+                    lineHeight = labelStyle.lineHeight * labelScale,
+                ),
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1397,9 +1410,18 @@ private fun TelevisionHome(
     }
     LaunchedEffect(rows.isNotEmpty(), focusRecoveryNonce) {
         if (rows.any { it.items.isNotEmpty() }) {
-            homeListState.scrollToItem(targetRow)
-            rowScroll[targetRow].scrollToItem(targetItem)
-            delay(80)
+            // Restore the existing viewport. Scroll only if the saved card is
+            // not laid out (e.g. the catalogue changed while detail was open).
+            withFrameNanos { }
+            if (homeListState.layoutInfo.visibleItemsInfo.none { it.index == targetRow }) {
+                homeListState.scrollToItem(targetRow)
+            }
+            withFrameNanos { }
+            val horizontal = rowScroll[targetRow]
+            if (horizontal.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) {
+                horizontal.scrollToItem(targetItem)
+            }
+            withFrameNanos { }
             runCatching { firstFocus.requestFocus() }
         }
     }
@@ -2062,11 +2084,17 @@ private fun TelevisionSearchResults(
     val shown = if (filter == "all") items else items.filter { it.searchType == filter }
     val positionKey = "tv-search:$query:$filter"
     val gridState = rememberGridPosition(positionKey)
-    val restoreIndex = remember(positionKey) { gridState.firstVisibleItemIndex }
+    val rememberedKey = remember(positionKey) { tvSearchSelectedCards[positionKey] }
+    val restoreIndex = shown.indexOfFirst { it.stableKey == rememberedKey }
+        .takeIf { it >= 0 } ?: gridState.firstVisibleItemIndex.coerceIn(0, shown.lastIndex.coerceAtLeast(0))
     val firstResultFocus = remember(positionKey) { FocusRequester() }
     LaunchedEffect(positionKey, shown.isNotEmpty()) {
         if (shown.isNotEmpty()) {
-            delay(120)
+            withFrameNanos { }
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == restoreIndex }) {
+                gridState.scrollToItem(restoreIndex)
+            }
+            withFrameNanos { }
             runCatching { firstResultFocus.requestFocus() }
         }
     }
@@ -2134,7 +2162,7 @@ private fun TelevisionSearchResults(
                     TelevisionPosterCard(
                         item,
                         modifier = if (index == restoreIndex.coerceIn(0, shown.lastIndex)) Modifier.focusRequester(firstResultFocus) else Modifier,
-                        onClick = { onClick(item) },
+                        onClick = { tvSearchSelectedCards[positionKey] = item.stableKey; onClick(item) },
                     )
                 }
             }
@@ -2506,6 +2534,9 @@ private val homeScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
 private val gridPositions = object : LinkedHashMap<String, Pair<Int, Int>>(64, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Int>>?) = size > 64
 }
+private val tvSearchSelectedCards = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
+}
 
 private fun browsePositionKey(state: AppUiState): String = buildString {
     append("browse:").append(state.browseRootPage).append(':')
@@ -2781,7 +2812,6 @@ private fun TelevisionDetailActionButton(
         modifier
             .height((52f * scale).dp)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .scale(if (focused) 1.06f else 1f)
             .zIndex(if (focused) 3f else 0f)
             .border(
