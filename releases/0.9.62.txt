@@ -1,0 +1,3 @@
+Corrette ricerca, schede, ripresa da Continua a guardare e download dei programmi RaiPlay.
+La schermata Download mostra prima i contenuti locali e non trasferisce più code di puntate troppo grandi all'avvio.
+Apertura Live più reattiva: il catalogo si aggiorna subito e la guida TV si aggiunge appena pronta.

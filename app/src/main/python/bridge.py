@@ -296,6 +296,29 @@ def _detail_metadata(item_dict):
     init()
     source = dict(item_dict or {})
     info = dict(source.get('infoLabels') or {})
+    if source.get('channel') == 'raiplay' and source.get('action') == 'episodios':
+        # A Rai programme has an authoritative programme ID. Never replace
+        # its imagery or synopsis with an unrelated title from TMDB.
+        source['contentType'] = 'tvshow'
+        info['mediatype'] = 'tvshow'
+        try:
+            from channels import raiplay
+            official = raiplay.programme_info(source.get('video_url') or '')
+            if official:
+                presentation = raiplay.program_presentation(official)
+                for key in ('thumbnail', 'fanart'):
+                    if presentation[key]:
+                        source[key] = presentation[key]
+                if presentation['plot']:
+                    info['plot'] = presentation['plot']
+                    source['plot'] = presentation['plot']
+                if official.get('year'):
+                    info['year'] = official['year']
+        except Exception as exc:
+            from platformcode import logger
+            logger.info('[bridge] RaiPlay programme metadata: %s' % type(exc).__name__)
+        source['infoLabels'] = info
+        return source
     media_type = str(info.get('mediatype') or source.get('contentType') or '').lower()
     ctype = 'tv' if media_type in ('tvshow', 'serie', 'season', 'episode') else 'movie'
     tmdb_id = str(info.get('tmdb_id') or source.get('tmdb_id') or '').strip()
@@ -340,7 +363,7 @@ def _detail_metadata(item_dict):
             ),
             None,
         )
-        selected = exact or (results[0] if results else None)
+        selected = exact
         tmdb_id = str((selected or {}).get('id') or '').strip()
         if not tmdb_id:
             return source
@@ -474,7 +497,14 @@ def channel_call(channel_id, method, item_dict=None, text=None):
     # (channel=...). Headless deve replicarlo, altrimenti findvideos/episodios che
     # leggono get_channel_parameters(item.channel) falliscono.
     item.channel = channel_id
-    if method == 'search' and text is not None:
+    if channel_id == 'raiplay' and method == 'findvideos':
+        try:
+            res = ch.playback_source(item)
+        except Exception as exc:
+            from platformcode import logger
+            logger.error('[bridge] RaiPlay playback: %s' % type(exc).__name__)
+            raise
+    elif method == 'search' and text is not None:
         res = fn(item, text)
     else:
         res = fn(item)
@@ -490,6 +520,8 @@ def series_episodes(item_dict):
     init()
     from platformcode import prippihome
     parent = _to_item(item_dict or {})
+    if parent.channel == 'raiplay':
+        parent._app_rai_inline_episodes = True
     episodes = prippihome._get_channel_episodes(parent)
     series_title = (getattr(parent, 'fulltitle', '') or
                     getattr(parent, 'contentSerieName', '') or
@@ -1107,10 +1139,8 @@ def live_rows():
     from platformcode import liveepg
     guide_items = [item for key, items in built_rows if key != 'events' for item in items]
     if guide_items:
-        # One small budget for the entire screen, never a wait per row.
-        # Pending guide data is added by the next live_rows snapshot.
-        guide_deadline = time.monotonic() + 0.8
-        liveepg.wait(guide_items, active=lambda: time.monotonic() < guide_deadline)
+        # The next snapshot enriches the verified catalogue when EPG arrives.
+        liveepg.start(guide_items)
     for key, items in built_rows:
         for item in items:
             item._app_live = True
@@ -1244,7 +1274,7 @@ def global_search(text, timeout=18):
     # Condivide anche la cache finale dell'addon: stessi payload e stessa TTL.
     cache_hit, cached = prippihome._search_final_cache_get(query)
     if cache_hit and cached and all(
-            getattr(item, '_app_search_bridge_version', 0) == 8 for item in cached):
+            getattr(item, '_app_search_bridge_version', 0) == 10 for item in cached):
         return _items_to_list(cached)[:120]
 
     def valid_thumb(item):
@@ -1254,6 +1284,8 @@ def global_search(text, timeout=18):
     def mark(item, source):
         item._search_channel = 'sc' if source == 'streamingcommunity' else source
         item._search_type = prippihome._classify_search_item(item)
+        if source == 'raiplay' and item.action == 'episodios':
+            item._search_type = 'serie'
         item._app_search_source = source
         if not getattr(item, 'channel', ''):
             item.channel = source
@@ -1266,7 +1298,7 @@ def global_search(text, timeout=18):
             from channels import raiplay
             return raiplay.exact_program(Item(channel='raiplay'), query)
         module = __import__('channels.%s' % channel_id, fromlist=[channel_id])
-        cache_key = 'raiplay_relevant_v2' if channel_id == 'raiplay' else channel_id
+        cache_key = 'raiplay_relevant_v3' if channel_id == 'raiplay' else channel_id
         hit, raw = prippihome._search_provider_cache_get(cache_key, query)
         if not hit or not raw:
             raw = list(module.search(Item(channel=channel_id, _app_relevant_search=channel_id == 'raiplay'), query) or [])
@@ -1453,9 +1485,13 @@ def global_search(text, timeout=18):
 
     def normalized_title(item):
         value = clean_title(item)
-        source = getattr(item, '_search_channel', '') or getattr(item, 'channel', '')
         significant = ' '.join(significant_words(value))
         return significant or article_re.sub('', value, count=1)
+
+    def title_identity(item):
+        # A film and a series may have the same normalized name. For example
+        # "Le belve" (film) and "Belve" (RaiPlay programme) are not alternatives.
+        return (getattr(item, '_search_type', ''), normalized_title(item))
 
     source_priority = {'sc': 0, 'streamingcommunity': 0, 'hd4me': 1, 'cineblog01': 2}
 
@@ -1486,18 +1522,18 @@ def global_search(text, timeout=18):
     for item in combined:
         if not valid_thumb(item) and item.channel not in official_channels:
             continue
-        title_key = normalized_title(item)
+        title_key = title_identity(item)
         tmdb = item_tmdb(item)
         duplicate_index = None
         matched_by_tmdb = False
         if tmdb and tmdb in seen_tmdb:
             previous = deduped[seen_tmdb[tmdb]]
-            if not (title_key and getattr(item, '_search_channel', '') ==
+            if not (title_key[1] and getattr(item, '_search_channel', '') ==
                     getattr(previous, '_search_channel', '') and
-                    title_key != normalized_title(previous)):
+                    title_key != title_identity(previous)):
                 duplicate_index = seen_tmdb[tmdb]
                 matched_by_tmdb = True
-        elif title_key and title_key in seen_title:
+        elif title_key[1] and title_key in seen_title:
             candidate = seen_title[title_key]
             candidate_tmdb = item_tmdb(deduped[candidate])
             if not (tmdb and candidate_tmdb and candidate_tmdb != tmdb):
@@ -1521,17 +1557,17 @@ def global_search(text, timeout=18):
             else:
                 attach_fallback(previous, item)
             continue
-        if not tmdb and not title_key:
+        if not tmdb and not title_key[1]:
             continue
         index = len(deduped)
         if tmdb:
             seen_tmdb[tmdb] = index
-        if title_key:
+        if title_key[1]:
             seen_title[title_key] = index
         deduped.append(item)
 
     for item in deduped:
-        item._app_search_bridge_version = 8
+        item._app_search_bridge_version = 10
     if not pending and all(official[c].exception() is None and official[c].result() for c in channels):
         prippihome._search_final_cache_put(query, deduped)
     return _items_to_list(deduped)[:120]
@@ -1778,45 +1814,55 @@ def downloads_list():
     """Stato persistente della stessa coda download usata dall'addon 2.0."""
     init()
     from platformcode import downloads_db
-    return [dict(_jsonable(entry), content_item=_download_content(entry),
-                 offline_available=entry.get('status') == 'done' and downloads_db._has_playable_file(entry))
-            for entry in downloads_db.get_all()]
+    rows = []
+    for entry in downloads_db.get_all():
+        fields = ('key', 'title', 'show_title', 'show_key', 'thumbnail', 'status', 'progress',
+                  'quality', 'error', 'season', 'episode', 'total_bytes', 'expected_bytes', 'speed_bps')
+        row = {key: entry[key] for key in fields if key in entry}
+        row['content_item'] = _download_content(entry)
+        row['offline_available'] = entry.get('status') == 'done' and downloads_db._has_playable_file(entry)
+        rows.append(row)
+    return rows
 
 
 _DOWNLOAD_CONTENT_CACHE = {}
 _DOWNLOAD_CONTENT_LOCK = threading.Lock()
 
 
-def _download_content(entry):
-    # Progress changes often; provider metadata does not. Bound both count and
-    # payload size, and key by the exact metadata so queue/identity edits invalidate.
+def _download_content(entry, include_queue=False):
+    # Cache only trimmed content. A large encoded queue must not be decoded
+    # on every progress refresh, nor be retained as the key itself.
+    import hashlib
     item_url = entry.get('item_url') or ''
-    if item_url and len(item_url) <= 256 * 1024:
+    if not include_queue and item_url:
+        cache_key = hashlib.sha256(item_url.encode('utf-8')).digest()
         with _DOWNLOAD_CONTENT_LOCK:
-            cached = _DOWNLOAD_CONTENT_CACHE.get(item_url)
+            cached = _DOWNLOAD_CONTENT_CACHE.get(cache_key)
             if cached is not None:
                 return dict(cached)
-    return _decode_download_content(entry)
+        result = _decode_download_content(entry)
+        if len(json.dumps(result, ensure_ascii=False)) <= 64 * 1024:
+            with _DOWNLOAD_CONTENT_LOCK:
+                while len(_DOWNLOAD_CONTENT_CACHE) >= 32:
+                    _DOWNLOAD_CONTENT_CACHE.pop(next(iter(_DOWNLOAD_CONTENT_CACHE)))
+                _DOWNLOAD_CONTENT_CACHE[cache_key] = result
+        return dict(result)
+    return _decode_download_content(entry, include_queue)
 
 
-def _decode_download_content(entry):
+def _decode_download_content(entry, include_queue=False):
     """Recover the ORIGINAL provider identity, never the temporary loopback URL."""
     from core.item import Item
     try:
         item = Item().fromurl(entry['item_url']) if entry.get('item_url') else None
         if item and getattr(item, 'title', ''):
+            if not include_queue:
+                item.__dict__.pop('_app_episode_queue', None)
+                item.__dict__.pop('_app_episode_index', None)
             for key in ('_app_media_url', '_app_media_headers', '_app_subtitle_urls',
                         '_app_sc_access_download', '_app_sc_download_height', '_app_media_prepared_at'):
                 item.__dict__.pop(key, None)
-            result = _from_item(item)
-            item_url = entry['item_url']
-            if len(item_url) <= 256 * 1024:
-                with _DOWNLOAD_CONTENT_LOCK:
-                    while _DOWNLOAD_CONTENT_CACHE and (len(_DOWNLOAD_CONTENT_CACHE) >= 16 or
-                            sum(map(len, _DOWNLOAD_CONTENT_CACHE)) + len(item_url) > 2 * 1024 * 1024):
-                        _DOWNLOAD_CONTENT_CACHE.pop(next(iter(_DOWNLOAD_CONTENT_CACHE)))
-                    _DOWNLOAD_CONTENT_CACHE[item_url] = result
-            return dict(result)
+            return _from_item(item)
     except Exception:
         pass
     # Older entries without an Item remain playable and keep their own progress.
@@ -1945,6 +1991,14 @@ def download_playback(key):
     }
     payload.update(_playback_preferences())
     return payload
+
+
+def download_content_json(key):
+    init()
+    from platformcode import downloads_db
+    entry = downloads_db.get(key)
+    return json.dumps(_download_content(entry, include_queue=True) if entry else {},
+                      ensure_ascii=False)
 
 
 def trailer_urls(item_dict):

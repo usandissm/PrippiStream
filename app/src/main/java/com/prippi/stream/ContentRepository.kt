@@ -50,6 +50,15 @@ class ContentRepository {
     fun downloads(resumeInterrupted: Boolean = false): List<DownloadEntry> =
         DownloadLibrary.read(resumeInterrupted)
 
+    fun downloadContent(entry: DownloadEntry): ContentItem? {
+        if (!entry.key.startsWith(OfflineVodPolicy.PREFIX)) {
+            runCatching { PythonBridge.downloadContent(entry.key) }.getOrNull()
+                ?.takeIf { it.length() > 0 }
+                ?.let { return ContentItem.fromJson(it) }
+        }
+        return OfflinePlaybackPolicy.content(entry)
+    }
+
     fun enqueueDownload(item: ContentItem, targetHeight: Int = 0) =
         PythonBridge.enqueueDownload(item.toJson().apply {
             // Alcuni Item restituiti dai canali non serializzano `channel`; la UI

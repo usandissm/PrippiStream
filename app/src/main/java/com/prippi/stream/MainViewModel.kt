@@ -75,6 +75,7 @@ class MainViewModel(
         private set
     private var homeRefreshJob: Job? = null
     private var liveRefreshJob: Job? = null
+    private val liveWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private var liveFocusUnlockJob: Job? = null
     private var foregroundTaskJob: Job? = null
     private var foregroundTaskGeneration = 0L
@@ -212,7 +213,7 @@ class MainViewModel(
                 runCatching { progressStore.rewriteDomain("streamingcommunity", host) }
                     .onFailure { android.util.Log.e("Prippi", "Aggiornamento URL CW", it) }
             } ?: AppDiagnostics.event("sc_domain_refresh_timeout")
-            if (!pendingUserAction) loadHome()
+            if (!pendingUserAction && foregroundTaskJob?.isActive != true && state.page == AppPage.HOME) loadHome()
         }
     }
 
@@ -226,7 +227,7 @@ class MainViewModel(
                 while (uiPaused || state.page !in setOf(AppPage.HOME, AppPage.LIVE)) {
                     // Metadata, ricerca, browse e player sono azioni esplicite:
                     // sui dispositivi lenti hanno sempre precedenza sui probe Live.
-                    delay(1_000)
+                    withTimeoutOrNull(1_000) { liveWake.receive() }
                 }
                 val rows = runCatching {
                     withContext(Dispatchers.IO) { repository.liveRows() }
@@ -255,11 +256,12 @@ class MainViewModel(
                 val complete = rows.map { it.id }.containsAll(
                         listOf("live_sky", "live_sport", "live_tv"),
                     )
-                delay(when {
+                val refreshDelay = when {
                     android.os.SystemClock.elapsedRealtime() < fastUntil -> 850L
                     complete -> 15_000L
                     else -> 5_000L
-                })
+                }
+                withTimeoutOrNull(refreshDelay) { liveWake.receive() }
             }
         }
     }
@@ -514,6 +516,7 @@ class MainViewModel(
             error = null,
         )
         preloadLiveAtStartup()
+        liveWake.trySend(Unit)
     }
 
     fun setUiPaused(paused: Boolean) {
@@ -572,6 +575,13 @@ class MainViewModel(
         if (downloadRefreshJob?.isActive == true) return
         downloadRefreshJob = viewModelScope.launch {
             try {
+                if (state.page == AppPage.DOWNLOADS && state.downloads.isEmpty() && DownloadLibrary.peek() == null) {
+                    val local = withContext(Dispatchers.IO) { DownloadLibrary.startupEntries() }
+                    if (!local.isNullOrEmpty() && state.page == AppPage.DOWNLOADS) {
+                        state = state.copy(downloads = local, downloadsLoading = false)
+                        AppDiagnostics.event("downloads_local_first_paint items=${local.size}")
+                    }
+                }
                 engineReadySignal.await()
                 val downloads = withContext(Dispatchers.IO) { repository.downloads() }
                 if (state.page in setOf(AppPage.DOWNLOADS, AppPage.DETAIL)) state = state.copy(downloads = downloads)
@@ -593,6 +603,7 @@ class MainViewModel(
         val playback = withContext(Dispatchers.IO) { runCatching { repository.playback(item) }.getOrNull() }
             ?: OfflineVodPolicy.alternatives(item).firstOrNull()?.sources?.firstOrNull()
             ?: error("Nessuna sorgente disponibile per il download")
+        if (playback.drmType.isNotBlank()) error("Questo contenuto protetto non è disponibile per il download offline")
         val queue = EpisodeFlowPolicy.ordered(state.episodes.filter{it.continueWatchingKey==item.continueWatchingKey})
         val payload = item.toJson()
         if (item.isEpisode && EpisodeFlowPolicy.indexOf(queue, item) >= 0 &&
@@ -661,7 +672,8 @@ class MainViewModel(
         onPlayback: (ContentItem, List<PlaybackRequest>, Long) -> Unit,
         resume: Boolean = true,
     ) {
-        val original = OfflinePlaybackPolicy.content(entry) ?: error("Metadati download non disponibili")
+        val original = withContext(Dispatchers.IO) { repository.downloadContent(entry) }
+            ?: error("Metadati download non disponibili")
         val request = withContext(Dispatchers.IO) { repository.downloadPlayback(entry.key) }
         val payload = original.toJson()
         val persistedQueue = payload.optJSONArray("_app_episode_queue")
