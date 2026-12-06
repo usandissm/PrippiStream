@@ -63,9 +63,12 @@ def _read(safe=False):
 
 
 def _write(data):
+    target = _get_path()
+    staging = target + '.tmp'
     try:
-        with io.open(_get_path(), 'w', encoding='utf-8') as f:
-            f.write(json.dumps(data, ensure_ascii=False, indent=2))
+        with io.open(staging, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(staging, target)
     except Exception as exc:
         logger.error('[Downloads] write: %s' % str(exc))
 

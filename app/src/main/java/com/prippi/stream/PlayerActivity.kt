@@ -245,12 +245,19 @@ open class PlayerActivity : ComponentActivity() {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        val downloadPreparationKey = intent.getStringExtra(DownloadPreparationStore.EXTRA_KEY).orEmpty()
+        val downloadPreparation = DownloadPreparationStore.get(this, downloadPreparationKey)
         downloadPreparationMode =
-            intent.getStringExtra("download_item_json").orEmpty().isNotBlank()
+            downloadPreparationKey.isNotBlank() || intent.getStringExtra("download_item_json").orEmpty().isNotBlank()
         if (downloadPreparationMode) {
             overridePendingTransition(0, 0)
         }
         super.onCreate(savedInstanceState)
+        if (downloadPreparationKey.isNotBlank() && downloadPreparation == null) {
+            Toast.makeText(this, "Impossibile leggere i dati del download", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
         if (!downloadPreparationMode) {
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
             window.decorView.setBackgroundColor(Color.BLACK)
@@ -283,7 +290,8 @@ open class PlayerActivity : ComponentActivity() {
         val manifest = intent.getStringExtra("manifest") ?: "hls"
         val audioLang = intent.getStringExtra("audio") ?: "it"
         val headers = parseHeaders(intent.getStringExtra("headers"))
-        downloadItemJson = intent.getStringExtra("download_item_json").orEmpty()
+        downloadItemJson = downloadPreparation?.optString("item")
+            ?: intent.getStringExtra("download_item_json").orEmpty()
         downloadTargetHeight = intent.getIntExtra("download_target_height", 0).coerceAtLeast(0)
         progressStore = WatchProgressStore(applicationContext)
         mediaTrackPreferenceStore = MediaTrackPreferenceStore(applicationContext)
@@ -451,7 +459,7 @@ open class PlayerActivity : ComponentActivity() {
             headersJson = JSONObject(headers).toString(),
         )
         playbackCandidates = parsePlaybackCandidates(
-            intent.getStringExtra("playback_candidates_json"),
+            downloadPreparation?.optString("candidates") ?: intent.getStringExtra("playback_candidates_json"),
         ).ifEmpty { listOf(primary) }
         android.util.Log.i(
             "Prippi",

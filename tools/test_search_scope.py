@@ -14,8 +14,20 @@ class SearchScopeTest(unittest.TestCase):
         text = ast.get_source_segment(source, function)
         self.assertIn("channels = ('raiplay', 'mediasetplay', 'la7')", text)
         self.assertNotIn('_onepiece_curate(', text)
-        self.assertIn("_app_search_bridge_version', 0) == 8", text)
+        self.assertIn("_app_search_bridge_version', 0) == 10", text)
         self.assertLess(text.index('pool.submit(fetch_official'), text.index('sc.get_data('))
+
+    def test_title_identity_keeps_film_and_programme_separate(self):
+        from types import SimpleNamespace
+        source = (ROOT / 'Android/app/src/main/python/bridge.py').read_text(encoding='utf-8')
+        function = next(x for x in ast.parse(source).body
+                        if isinstance(x, ast.FunctionDef) and x.name == 'global_search')
+        identity = next(x for x in function.body
+                        if isinstance(x, ast.FunctionDef) and x.name == 'title_identity')
+        scope = {'normalized_title': lambda item: 'belve'}
+        exec(compile(ast.Module(body=[identity], type_ignores=[]), '<title identity>', 'exec'), scope)
+        self.assertNotEqual(scope['title_identity'](SimpleNamespace(_search_type='film')),
+                            scope['title_identity'](SimpleNamespace(_search_type='serie')))
 
     def test_raiplay_exact_program_is_not_swallowed_by_spinoff(self):
         import re
@@ -37,6 +49,20 @@ class SearchScopeTest(unittest.TestCase):
         self.assertNotIn('_onepiece_curate(', text)
         self.assertNotIn('_onepiece_groups(', text)
         self.assertIn('sc_official_v1', text)
+
+    def test_raiplay_legacy_cw_page_resolves_to_episode_json(self):
+        import re
+        from urllib.parse import urljoin
+        path = ROOT / 'Android/app/src/main/python/engine/channels/raiplay.py'
+        fn = next(node for node in ast.parse(path.read_text(encoding='utf-8')).body
+                  if isinstance(node, ast.FunctionDef) and node.name == 'playback_metadata_url')
+        host = 'https://www.raiplay.it'
+        scope = {'re': re, 'host': host, 'getUrl': lambda url: urljoin(host, url)}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), 'exec'), scope)
+        url = scope['playback_metadata_url']
+        self.assertEqual(url('', host + '/video/2026/12/intervista.html'),
+                         host + '/video/2026/12/intervista.json')
+        self.assertEqual(url('', 'https://example.test/video/intervista.html'), '')
 
 
 if __name__ == '__main__':

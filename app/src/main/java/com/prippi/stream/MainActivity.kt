@@ -259,6 +259,7 @@ open class MainActivity : ComponentActivity() {
 
     private fun initializeMainUi(initialRows: List<HomeRow>) {
         if (mainUiInitialized || isFinishing || isDestroyed) return
+        DownloadLibrary.configure(applicationContext)
         model = ViewModelProvider(
             this,
             MainViewModel.factory(
@@ -706,23 +707,28 @@ private fun PrippiApp(
                     "Preparazione download…",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
-                context.startActivity(Intent(context, DownloadPreparationActivity::class.java).apply {
+                runCatching {
+                    val storedKey = DownloadPreparationStore.put(context, JSONObject().apply {
+                        put("item", item.toJson().apply { put("channel", item.channel) }.toString())
+                        put("candidates", JSONArray().apply {
+                            put(request.toJson())
+                            if (request.scFreeFallbackJson.isNotBlank()) put(request.copy(
+                                url = "", bootstrapUrl = "", manifest = "sc_free_fallback",
+                            ).toJson())
+                        }.toString())
+                    })
+                    context.startActivity(Intent(context, DownloadPreparationActivity::class.java).apply {
+                    putExtra(DownloadPreparationStore.EXTRA_KEY, storedKey)
                     putExtra("url", request.url)
-                    putExtra("playback_candidates_json", org.json.JSONArray().apply {
-                        put(request.toJson())
-                        if (request.scFreeFallbackJson.isNotBlank()) put(request.copy(
-                            url = "", bootstrapUrl = "", manifest = "sc_free_fallback",
-                        ).toJson())
-                    }.toString())
                     putExtra("bootstrap_url", request.bootstrapUrl)
                     putExtra("manifest", request.manifest)
                     putExtra("headers", request.headersJson)
                     putExtra("download_target_height", ordinary[selectedIndex].second)
-                    putExtra(
-                        "download_item_json",
-                        item.toJson().apply { put("channel", item.channel) }.toString(),
-                    )
-                })
+                    })
+                }.onFailure {
+                    AppDiagnostics.event("download_preparation_launch_failed", it)
+                    android.widget.Toast.makeText(context, "Impossibile preparare il download", android.widget.Toast.LENGTH_LONG).show()
+                }
             }
             .setNegativeButton("Annulla", null)
             .create()

@@ -225,6 +225,9 @@ object PythonBridge {
     fun downloads(resumeInterrupted: Boolean = false): List<JSONObject> =
         toList(bridge.callAttr("downloads_list_json", resumeInterrupted).toString())
 
+    fun downloadContent(key: String): JSONObject =
+        JSONObject(bridge.callAttr("download_content_json", key).toString())
+
     fun setDownloadNetworkAvailable(available: Boolean) {
         bridge.callAttr("download_network_state_json", available)
     }

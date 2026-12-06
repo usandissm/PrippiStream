@@ -135,7 +135,8 @@ def exact_program(item, text):
         video_url = getUrl(info['path_id'])
         return [item.clone(title=support.typo(title, 'bold'), fulltitle=title,
                            show=title, contentSerieName=title, contentType='tvshow',
-                           url=url, video_url=video_url, action='episodios')]
+                           url=url, video_url=video_url, action='episodios',
+                           **program_presentation(info))]
     except (ValueError, TypeError, AttributeError, requests.RequestException):
         return []
 
@@ -157,6 +158,26 @@ def relevant_search_cards(cards, text):
             continue
         selected.append((title != query, card))
     return [card for _, card in sorted(selected, key=lambda match: match[0])[:12]]
+
+
+def program_presentation(info):
+    images = info.get('images') or {}
+    landscape = images.get('landscape') or ''
+    portrait = images.get('portrait_logo') or images.get('portrait') or landscape
+    description = info.get('description') or ''
+    return dict(thumbnail=getUrl(portrait), fanart=getUrl(landscape), plot=description)
+
+
+def programme_info(video_url):
+    from urllib.parse import urlsplit
+    parsed = urlsplit(video_url)
+    if parsed.scheme != 'https' or parsed.netloc != urlsplit(host).netloc or not re.fullmatch(
+            r'/programmi/[a-zA-Z0-9_-]+\.json', parsed.path):
+        return {}
+    response = requests.get(video_url, timeout=(3, 5))
+    if response.status_code != 200:
+        return {}
+    return response.json().get('program_info') or {}
 
 
 def peliculas(item):
@@ -301,15 +322,48 @@ def replay(item):
     return itemlist
 
 
-def findvideos(item):
+def playback_metadata_url(*values):
+    """Rebuild the official JSON URL from older CW entries' public page."""
+    from urllib.parse import urlsplit, urlunsplit
+    for candidate in values:
+        if not isinstance(candidate, str) or not candidate:
+            continue
+        parsed = urlsplit(getUrl(candidate))
+        if parsed.scheme != 'https' or parsed.netloc != urlsplit(host).netloc:
+            continue
+        path = parsed.path
+        if path.startswith('/video/') and path.endswith('.html'):
+            path = path[:-5] + '.json'
+        if re.fullmatch(r'/programmi/[A-Za-z0-9_-]+', path):
+            path += '.json'
+        if path.startswith(('/video/', '/programmi/')) and path.endswith('.json'):
+            return urlunsplit((parsed.scheme, parsed.netloc, path, '', ''))
+    return ''
+
+
+def playback_source(item):
+    """Resolve Rai's own playback URL and keep its official DRM configuration."""
     logger.debug()
 
-    res = requests.get(item.video_url).json()
+    metadata_url = playback_metadata_url(item.video_url, item.url)
+    if not metadata_url:
+        return []
+    result = requests.get(metadata_url, timeout=(4, 8))
+    result.raise_for_status()
+    res = result.json()
 
     if 'first_item_path' in res:
-        res = requests.get(getUrl(res['first_item_path'])).json()
+        result = requests.get(getUrl(res['first_item_path']), timeout=(4, 8))
+        result.raise_for_status()
+        res = result.json()
 
-    url, lic = support.match(res['video']['content_url'] + '&output=56', patron=r'content"><!\[CDATA\[([^\]]+)(?:.*?"WIDEVINE","licenceUrl":"([^"]+))?').match
+    content_url = res['video']['content_url']
+    if not content_url:
+        return []
+    relinker = content_url + ('&' if '?' in content_url else '?') + 'output=56'
+    url, lic = support.match(relinker, patron=r'content"><!\[CDATA\[([^\]]+)(?:.*?"WIDEVINE","licenceUrl":"([^"]+))?').match
+    if not url or not url.startswith(('https://', 'http://')):
+        return []
     
     if lic:
         item.drm = 'com.widevine.alpha'
@@ -326,9 +380,13 @@ def findvideos(item):
         else:
             item.license = lic + '||R{SSM}|'
 
-    item = item.clone(server='directo', url=url, manifest='mpd' if item.drm else 'hls' , no_return=True) # , manifest='hls')
+    return [item.clone(action='play', server='directo', url=url,
+                       manifest='mpd' if item.drm else 'hls', no_return=True)]
 
-    return support.server(item, itemlist=[item], Download=False, Videolibrary=False)
+
+def findvideos(item):
+    sources = playback_source(item)
+    return support.server(sources[0], itemlist=sources, Download=False, Videolibrary=False) if sources else []
 
 
 def getUrl(url):
@@ -357,22 +415,27 @@ def addinfo(items, item):
         if key.get('titolo', ''):
             key = requests.get(getUrl(key['path_id']), timeout=6).json()['program_info']
 
-        if 'info_url' in key and not search_card:
+        inline_episode = (getattr(item, '_app_rai_inline_episodes', False)
+                          and key.get('type') == 'RaiPlay Video Item'
+                          and key.get('path_id') and key.get('images'))
+        if inline_episode:
+            info = key
+        elif 'info_url' in key and not search_card:
             info = requests.get(getUrl(key['info_url']), timeout=5)
             if info.status_code != 200:
                 info = {}
             else:
                 info = info.json()
         else:
-            info = {}
+            info = key if search_card else {}
         
         details = info.get('details',{})
         for detail in details:
             if detail['key'] == 'season':
-                s = scrapertools.find_single_match(detail['value'], '(\d+)')
+                s = scrapertools.find_single_match(str(detail['value']), r'(\d+)')
                 if s: season = int(s)
             if detail['key'] == 'episode':
-                e = scrapertools.find_single_match(detail['value'], '(\d+)')
+                e = scrapertools.find_single_match(str(detail['value']), r'(\d+)')
                 if e: episode = int(e)
 
         images = info.get('images', {})
@@ -397,7 +460,7 @@ def addinfo(items, item):
                         video_url=getUrl(key['path_id']),
                         season=season,
                         episode=episode,
-                        plot=info.get('description', ''),
+                        plot=info.get('description') or (key.get('vanity', '') if inline_episode else ''),
                         order=n)
 
         if 'Genere' not in key.get('sub_type', '') and ('layout' not in key or key['layout'] == 'single'):
@@ -405,6 +468,7 @@ def addinfo(items, item):
             it.contentTitle = it.fulltitle
         else:
             it.action = 'episodios'
+            it.contentType = 'tvshow'
             it.contentSerieName = it.fulltitle
         return it
 
