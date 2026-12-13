@@ -92,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 121' in gradle
-assert 'versionName = "0.9.66"' in gradle
+assert 'versionCode = 122' in gradle
+assert 'versionName = "0.9.67"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle
@@ -129,7 +129,10 @@ for marker in (
     "last-crash.log",
     '\"/diagnostics\"',
     "PrippiDiagnosticsServer",
-    "maxSizePercent(if (profile.isLowPower) 0.06 else 0.20)",
+    "maxSizePercent(when {",
+    "profile.isLowPower -> 0.06",
+    "profile.isTelevision -> 0.12",
+    "else -> 0.20",
 ):
     assert marker in diagnostics
 

@@ -164,8 +164,9 @@ data class ContentItem(
     val isEpisode: Boolean
         get() = mediaType == "episode" || episode > 0
 
-    val stableKey: String
-        get() {
+    val stableKey: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildStableKey() }
+
+    private fun buildStableKey(): String {
             if (isLive) {
                 val payload = toJson()
                 if (isEvent) return "live:event:${payload.optString("event_id")}"
@@ -177,8 +178,8 @@ data class ContentItem(
                     .ifBlank { title }
                 return "live:$kind:$id"
             }
-            val payload = toJson()
             val id = tmdbId.ifBlank {
+                val payload = toJson()
                 payload.optString("id")
                     .ifBlank { payload.optString("contentId") }
                     .ifBlank { payload.optString("slug") }
@@ -297,6 +298,23 @@ data class ContentItem(
             )
         }
     }
+}
+
+// Keep unchanged rows and cards by identity, but never ignore a source-only change.
+internal fun reuseRows(previous: List<HomeRow>, next: List<HomeRow>): List<HomeRow> {
+    if (previous.isEmpty()) return next
+    val merged = next.mapIndexed { i, row ->
+        val old = previous.getOrNull(i)
+        when {
+            old == null || old.id != row.id -> row
+            old == row -> old
+            else -> row.copy(items = row.items.mapIndexed { j, item ->
+                old.items.getOrNull(j)?.takeIf { it == item } ?: item
+            })
+        }
+    }
+    return if (merged.size == previous.size && merged.indices.all { merged[it] === previous[it] })
+        previous else merged
 }
 
 data class HomeRow(

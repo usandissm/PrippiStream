@@ -1,5 +1,7 @@
 package com.prippi.stream
 
+import coil.imageLoader
+
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -259,6 +261,9 @@ open class PlayerActivity : ComponentActivity() {
             return
         }
         if (!downloadPreparationMode) {
+            if ((application as? PrippiApplication)?.profile?.isLowPower == true) {
+                imageLoader.memoryCache?.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            }
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
             window.decorView.setBackgroundColor(Color.BLACK)
             window.statusBarColor = Color.BLACK

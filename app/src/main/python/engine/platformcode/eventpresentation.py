@@ -408,7 +408,11 @@ def _directory():
     return folder
 
 
-def _cached_badge(key):
+def _cached_badge(key, fetch=False):
+    from platformcode import crestcache
+    mirror = crestcache.lookup(_directory(), key, fetch)
+    if mirror:
+        return mirror
     folders = [_directory()]
     try:
         from platformcode import config
@@ -431,14 +435,14 @@ def badge(name, fetch=False):
     identity = canonical(name) + ('-verified2023' if canonical(name) == 'kuraraz' else '')
     key = hashlib.sha256(identity.encode()).hexdigest()[:24]
     path = os.path.join(_directory(), key + '.png')
-    existing = _cached_badge(key)
+    existing = _cached_badge(key, fetch)
     if existing:
         return existing
     alias = ALIASES.get(canonical(name))
     if alias and canonical(alias) != canonical(name):
         # Read-only target lookup (no recursive requests and no alias cycles).
         alias_key = hashlib.sha256(canonical(alias).encode()).hexdigest()[:24]
-        existing = _cached_badge(alias_key)
+        existing = _cached_badge(alias_key, fetch)
         if existing:
             return existing
     parent_name = re.sub(r'\s*\((?:D|W)\)', '', name, flags=re.I).strip()
@@ -580,20 +584,19 @@ def event_status(event, now=None, available=None, playing=False):
 
 
 def warm_badges(events, active=lambda: True):
-    """All calendar days, including past/future; cancellable daemon workers."""
-    from platformcode import taskpool
+    """Only warm today's fixtures, in display order."""
+    from platformcode import taskpool, crestcache
     from platformcode.eventtime import now_rome
     today = now_rome().strftime('%d/%m/%Y')
-    names, current = set(), set()
+    names = {}
     for event in events:
-        if not is_multigol(event.get('teams') or ''):
-            values = {n for n in teams(event.get('teams') or '') if n}
-            names.update(values)
-            if event.get('date') in (today, today[:5]):
-                current.update(values)
+        if event.get('date') in (today, today[:5]) and not is_multigol(event.get('teams') or ''):
+            for name in teams(event.get('teams') or ''):
+                if name:
+                    names[name] = None
+    crestcache.refresh(_directory())
     taskpool.map_background(lambda name: badge(name, fetch=True),
-                            sorted(names, key=lambda name: (name not in current, name)),
-                            workers=3, cancelled=lambda: not active())
+                            list(names), workers=2, cancelled=lambda: not active())
 
 
 def country_for(league):
