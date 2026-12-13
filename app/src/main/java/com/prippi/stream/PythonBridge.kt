@@ -18,7 +18,12 @@ import java.security.MessageDigest
 object PythonBridge {
 
     private val py: Python by lazy { Python.getInstance() }
-    private val bridge by lazy { py.getModule("bridge") }
+    private val bootstrapBridge by lazy { py.getModule("bridge") }
+    private val bridge: com.chaquo.python.PyObject
+        get() {
+            check(initialized) { "Motore PrippiStream in avvio" }
+            return bootstrapBridge
+        }
     @Volatile private var initialized = false
     private const val PAYLOAD_MARKER = ".prippi-payload-version"
 
@@ -38,8 +43,8 @@ object PythonBridge {
 
         val dataDir = context.filesDir.absolutePath          // storage privato scrivibile
         // runtime_dir = cartella dati copiata; import dei .py da Chaquopy (sys.path nel bridge).
-        bridge.callAttr("init", runtimeDir.absolutePath, dataDir, null)
-        bridge.callAttr("configure_sc_access", BuildConfig.SC_ACCESS_ENDPOINT, BuildConfig.SC_ACCESS_CLIENT_KEY)
+        bootstrapBridge.callAttr("init", runtimeDir.absolutePath, dataDir, null)
+        bootstrapBridge.callAttr("configure_sc_access", BuildConfig.SC_ACCESS_ENDPOINT, BuildConfig.SC_ACCESS_CLIENT_KEY)
         if (!DeviceProfile.detect(context).isTelevision) {
             py.getModule("youtube_download").callAttr("configure",
                 File(context.applicationInfo.nativeLibraryDir, "libprippi_qjs.so").absolutePath)
@@ -112,12 +117,13 @@ object PythonBridge {
         val currentVersion = runCatching {
             File(runtimeDir, PAYLOAD_MARKER).readText(Charsets.UTF_8).trim()
         }.getOrDefault("")
-        if (currentVersion == expectedVersion) return
+        if (currentVersion == expectedVersion && hasRuntimeSettings(runtimeDir)) return
 
         val staging = File(context.filesDir, "pydata-installing")
         val backup = File(context.filesDir, "pydata-previous")
         staging.deleteRecursively()
         copyAssetDir(context, "pydata", staging)
+        check(hasRuntimeSettings(staging)) { "Impostazioni del motore mancanti nel pacchetto Android" }
         File(staging, PAYLOAD_MARKER).writeText(expectedVersion, Charsets.UTF_8)
 
         backup.deleteRecursively()
@@ -132,6 +138,9 @@ object PythonBridge {
         }
         backup.deleteRecursively()
     }
+
+    private fun hasRuntimeSettings(root: File): Boolean =
+        File(root, "resources/settings.xml").let { it.isFile && it.length() > 0L }
 
     /** Copia ricorsiva assets/<assetPath> -> destDir nello staging atomico. */
     private fun copyAssetDir(context: Context, assetPath: String, destDir: File) {

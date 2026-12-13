@@ -68,6 +68,8 @@ def init(runtime_dir=None, data_dir=None, temp_dir=None):
     global _INITED, _DOMAIN_SYNC_STARTED
     if _INITED:
         return
+    if hasattr(sys, 'getandroidapilevel') and not (runtime_dir and data_dir):
+        raise RuntimeError('Motore Android non ancora inizializzato')
     here = os.path.dirname(os.path.abspath(__file__))
     shim_dir = os.path.join(here, 'xbmc_shim')
     engine_dir = os.path.join(here, 'engine')
@@ -76,6 +78,15 @@ def init(runtime_dir=None, data_dir=None, temp_dir=None):
     for p in (shim_dir, engine_dir, lib_dir):
         if p not in sys.path:
             sys.path.insert(0, p)
+
+    # perf and config already read settings and compute profile paths at import.
+    # Point their Kodi shims to the extracted Android data BEFORE those imports.
+    import prippi_env
+    prippi_env.init(
+        runtime_dir or engine_dir,
+        data_dir or os.path.join(here, '.appdata'),
+        temp_dir,
+    )
 
     # Lo snapshot motore validato dall'MVP usa già gli hook PERF in alcuni
     # moduli, ma non contiene ancora platformcode/perf.py. Il fallback vive
@@ -89,12 +100,6 @@ def init(runtime_dir=None, data_dir=None, temp_dir=None):
         sys.modules['platformcode.perf'] = prippi_perf
         platformcode.perf = prippi_perf
 
-    import prippi_env
-    prippi_env.init(
-        runtime_dir or engine_dir,
-        data_dir or os.path.join(here, '.appdata'),
-        temp_dir,
-    )
     _INITED = True
     # Android esegue il sync in modo sincrono dentro refresh_sc_domain_json,
     # prima di caricare Home. In passato il thread qui sotto poteva perdere la
