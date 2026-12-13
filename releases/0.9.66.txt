@@ -1,0 +1,1 @@
+Corretto un problema di avvio su Android: il motore poteva aprirsi con percorsi non ancora inizializzati, lasciando indisponibili Impostazioni, cronologia ricerche, Download, Live e riproduzione.
