@@ -90,7 +90,8 @@ class MainViewModel(
     private data class DetailSnapshot(val item: ContentItem, val episodes: List<ContentItem>,
         val overview: String, var season: Int, val loadedAt: Long)
     private val detailSnapshots = object : LinkedHashMap<String, DetailSnapshot>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DetailSnapshot>?) = size > 12
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DetailSnapshot>?) =
+            size > (if (lowPowerDevice) 6 else 12)
     }
     private fun detailKey(item: ContentItem) = item.stableKey + "|" + item.toJson().optString("url")
 
@@ -163,28 +164,12 @@ class MainViewModel(
         }
     }
 
-    private fun rowsStructureSignature(rows: List<HomeRow>): String =
-        rows.joinToString("|") { row ->
-            row.id + ":" + row.items.joinToString(",") { it.stableKey }
-        }
-
-    private fun rowsContentSignature(rows: List<HomeRow>): String =
-        rows.joinToString("|") { row ->
-            buildString {
-                append(row.id)
-                row.items.forEach { item ->
-                    append(':').append(item.stableKey)
-                    // A dashboard update can replace source/alternatives while
-                    // keeping the same visible title, poster and programme.
-                    append(':').append(item.rawJson.hashCode())
-                    append(':').append(item.title.hashCode())
-                    append(':').append(item.plot.hashCode())
-                    append(':').append(item.posterUrl.hashCode())
-                    append(':').append(item.eventHomeBadge.hashCode())
-                    append(':').append(item.eventAwayBadge.hashCode())
-                    append(':').append(item.eventStatus.hashCode())
-                }
-            }
+    private fun sameStructure(a: List<HomeRow>, b: List<HomeRow>): Boolean =
+        a.size == b.size && a.indices.all { i ->
+            val row = a[i]
+            val old = b[i]
+            row === old || (row.id == old.id && row.items.size == old.items.size &&
+                row.items.indices.all { row.items[it].stableKey == old.items[it].stableKey })
         }
 
     fun onEngineReady() {
@@ -229,15 +214,20 @@ class MainViewModel(
                     // sui dispositivi lenti hanno sempre precedenza sui probe Live.
                     withTimeoutOrNull(1_000) { liveWake.receive() }
                 }
-                val rows = runCatching {
-                    withContext(Dispatchers.IO) { repository.liveRows() }
-                }.getOrDefault(emptyList())
+                val previous = state.liveRows
+                val (rows, structureChanged) = runCatching {
+                    withContext(Dispatchers.IO) {
+                        val next = reuseRows(previous, repository.liveRows())
+                        next to !sameStructure(next, previous)
+                    }
+                }.getOrDefault(emptyList<HomeRow>() to false)
+                if (previous !== state.liveRows || state.liveReloading) {
+                    delay(300)
+                    continue
+                }
                 if (rows.isNotEmpty()) {
                     val focusedLiveVisible = state.page == AppPage.LIVE && liveFocusLocked
-                    val structureChanged =
-                        rowsStructureSignature(rows) != rowsStructureSignature(state.liveRows)
-                    val contentChanged =
-                        rowsContentSignature(rows) != rowsContentSignature(state.liveRows)
+                    val contentChanged = rows !== previous
                     // Mentre il D-pad si muove non sostituiamo la struttura della
                     // lista (è ciò che può staccare il nodo focalizzato). Un update
                     // solo EPG/logo, con le stesse chiavi, è invece sicuro e deve
@@ -251,13 +241,16 @@ class MainViewModel(
                         AppDiagnostics.event(
                             "live_rows rows=${rows.size} items=${rows.sumOf { it.items.size }}",
                         )
-                    }
+                    } else pendingLiveRows = null
                 }
                 val complete = rows.map { it.id }.containsAll(
                         listOf("live_sky", "live_sport", "live_tv"),
                     )
                 val refreshDelay = when {
-                    android.os.SystemClock.elapsedRealtime() < fastUntil -> 850L
+                    rows.isEmpty() && android.os.SystemClock.elapsedRealtime() < fastUntil -> 850L
+                    !complete && android.os.SystemClock.elapsedRealtime() < fastUntil -> 1_800L
+                    android.os.SystemClock.elapsedRealtime() < fastUntil -> 3_000L
+                    state.page == AppPage.HOME && complete -> 45_000L
                     complete -> 15_000L
                     else -> 5_000L
                 }
@@ -372,23 +365,29 @@ class MainViewModel(
             // Non usiamo un numero fisso di refresh: su una rete lenta la
             // raccolta dei generi SC puo' superare 20 secondi. Fermiamo il
             // polling solo quando Python conferma che la seconda fase e' finita.
+            var lastProgress = ""
             repeat(if (lowPowerDevice) 60 else 72) {
                 delay(if (lowPowerDevice) 5_000 else 2_500)
                 if (uiPaused || state.page != AppPage.HOME) return@launch
                 val (rows, progress) = runCatching {
                     withContext(Dispatchers.IO) {
-                        repository.loadHome() to repository.homeProgressState()
+                        val status = repository.homeProgressState()
+                        val marker = status.toString()
+                        val next = if (marker == lastProgress && !status.optBoolean("complete") && it % 4 != 0)
+                            emptyList() else repository.loadHome()
+                        lastProgress = marker
+                        next to status
                     }
                 }.getOrElse {
                     emptyList<HomeRow>() to org.json.JSONObject().put("complete", false)
                 }
                 if (rows.isNotEmpty() && state.page == AppPage.HOME) {
-                    withContext(Dispatchers.IO) {
-                        homeSnapshotStore.save(rows)
-                    }
-                    val nextRows = withContinueWatching(rows)
-                    if (rowsContentSignature(nextRows) != rowsContentSignature(state.homeRows)) {
+                    val previous = state.homeRows
+                    val candidate = withContinueWatching(rows)
+                    val nextRows = withContext(Dispatchers.Default) { reuseRows(previous, candidate) }
+                    if (nextRows !== previous && previous === state.homeRows && state.page == AppPage.HOME && !uiPaused) {
                         state = state.copy(homeRows = nextRows)
+                        withContext(Dispatchers.IO) { homeSnapshotStore.save(rows) }
                         AppDiagnostics.event(
                             "home_progressive rows=${rows.size} items=${rows.sumOf { it.items.size }}",
                         )
@@ -527,6 +526,7 @@ class MainViewModel(
         } else {
             if (state.page == AppPage.HOME) scheduleProgressiveHomeRefresh()
             if (!liveFocusLocked) applyPendingLiveRows()
+            if (state.page == AppPage.LIVE) liveWake.trySend(Unit)
         }
     }
 

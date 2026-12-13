@@ -74,8 +74,8 @@ android {
         applicationId = "com.prippi.stream"
         minSdk = 24
         targetSdk = 34
-        versionCode = 121
-        versionName = "0.9.66"
+        versionCode = 122
+        versionName = "0.9.67"
         buildConfigField("String", "PRIVATE_LIVE_CATALOG", "\"\"")
         buildConfigField("String", "PRIVATE_LIVE_PLAY", "\"\"")
         buildConfigField("boolean", "TORRENT_LAB", "false")
@@ -158,7 +158,7 @@ android {
     androidResources {
         // AAPT matches asset names here (colon-separated), unlike source-set
         // globs which can still be copied by the Chaquopy asset merger.
-        ignoreAssetsPattern = "iptv_accounts.json:iptv_catalog.json"
+        ignoreAssetsPattern = "iptv_accounts.json:iptv_catalog.json:event_team_badges"
     }
     packaging {
         jniLibs.useLegacyPackaging = true // The QuickJS executable needs a real native-library path.

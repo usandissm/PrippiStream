@@ -885,6 +885,7 @@ def home_progress_state():
             'loading': bool(_HOME_STATE.get('loading')),
             'complete': bool(_HOME_STATE.get('complete')),
             'rows': len(rows),
+            'anime': len(_HOME_STATE.get('anime_items') or []),
         }
 
 
@@ -980,8 +981,6 @@ def _fill_home_background(host, homepage_data, main_rows, need_archive):
                         it.infoLabels['_enr'] = 1
                 except Exception as exc:
                     logger.error('[bridge] home enrich %s: %s' % (_label, exc))
-        if sc_rows:
-            prippihome._snapshot_write(sc_rows, host)
         if sc_rows:
             prippihome._cache['data'] = sc_rows
             prippihome._cache['ts'] = time.time()

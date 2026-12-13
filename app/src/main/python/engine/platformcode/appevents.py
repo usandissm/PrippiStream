@@ -26,7 +26,7 @@ def _warm_art():
         return
     def worker():
         try:
-            eventpresentation.warm_badges(eventcalendar.cached() + _events())
+            eventpresentation.warm_badges(eventcalendar.merge(_events()))
         except Exception as exc:
             logger.debug('[AppEvents] artwork: %s' % type(exc).__name__)
         finally:
@@ -67,6 +67,7 @@ def start_refresh(force=False):
                     eventcalendar._SOURCE_CACHE.clear()
                     eventcalendar._SOURCE_RESULTS.clear()
             eventcalendar.refresh()
+            _warm_art()
             _refresh_sources_if_due()
             # Independent of user focus, same real manifest/segment checks as Kodi.
             eventcalendar.precheck_serie_a(_events())

@@ -1,0 +1,3 @@
+• Ottimizzata la navigazione con il telecomando nella Home e nella sezione Live.
+• Ridotte le elaborazioni in background e l'uso della memoria, soprattutto sulle TV e sulle stick meno potenti.
+• APK più leggero: gli stemmi delle squadre vengono scaricati quando servono e conservati sul dispositivo.

@@ -35,6 +35,20 @@ class HomeSnapshotStoreTest {
     )
 
     @Test
+    fun snapshotReusesCardsButKeepsSourceChanges() {
+        val first = item("A")
+        val second = item("B")
+        val original = listOf(HomeRow("live", "Live", listOf(first, second)))
+        assertTrue(reuseRows(original, listOf(original.first().copy(items = listOf(first.copy(), second.copy())))) === original)
+        val replacement = second.copy(rawJson = """{"url":"updated"}""")
+        val updated = reuseRows(original, listOf(original.first().copy(items = listOf(first.copy(), replacement))))
+        assertTrue(updated.first().items.first() === first)
+        assertTrue(updated.first().items.last() === replacement)
+        assertTrue(first.stableKey === first.stableKey)
+        assertTrue(first.copy(episode = 4).stableKey != first.stableKey)
+    }
+
+    @Test
     fun roundTripPreservesRowsWithoutContinueWatching() {
         val item = item()
         val blob = HomeSnapshotStore.encode(

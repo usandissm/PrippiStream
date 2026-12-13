@@ -97,13 +97,22 @@ object AppDiagnostics {
         appendEvent(DiagnosticSanitizer.sanitize("$message$details"))
     }
 
+    private val focusWriter by lazy {
+        java.util.concurrent.ThreadPoolExecutor(1, 1, 30, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.ArrayBlockingQueue<Runnable>(2),
+            java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy()).apply {
+            allowCoreThreadTimeOut(true)
+        }
+    }
+
     fun focus(page: String, rowId: String, itemKey: String) {
         if (!installed) return
         lastFocus = DiagnosticSanitizer.sanitize("$page row=$rowId item=$itemKey")
         val now = System.currentTimeMillis()
         if (now - lastFocusWriteMs >= 1_000) {
             lastFocusWriteMs = now
-            appendEvent(DiagnosticSanitizer.sanitize("focus $lastFocus"))
+            val line = "focus $lastFocus"
+            focusWriter.execute { appendEvent(line) }
         }
     }
 
@@ -276,7 +285,7 @@ object AppDiagnostics {
 }
 
 class PrippiApplication : Application(), ImageLoaderFactory {
-    private val profile by lazy { DeviceProfile.detect(this) }
+    val profile by lazy { DeviceProfile.detect(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -288,7 +297,11 @@ class PrippiApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .memoryCache {
             MemoryCache.Builder(this)
-                .maxSizePercent(if (profile.isLowPower) 0.06 else 0.20)
+                .maxSizePercent(when {
+                    profile.isLowPower -> 0.06
+                    profile.isTelevision -> 0.12
+                    else -> 0.20
+                })
                 .build()
         }
         .diskCache {

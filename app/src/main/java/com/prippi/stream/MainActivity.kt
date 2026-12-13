@@ -1397,23 +1397,30 @@ private fun TelevisionHome(
         hero = candidate
     }
     // Home entry always starts at CW, or the first non-empty row.
-    val restoredRow = rows.indexOfFirst { it.id == focusedRowId && it.items.any { item -> item.stableKey == focusedItemKey } }
+    val (restoreRowId, restoreItemKey) = remember(focusRecoveryNonce) { focusedRowId to focusedItemKey }
+    val restoredRow = remember(rows, restoreRowId, restoreItemKey) {
+        rows.indexOfFirst { it.id == restoreRowId && it.items.any { item -> item.stableKey == restoreItemKey } }
+    }
     val targetRow = restoredRow.takeIf { it >= 0 } ?: rows.indexOfFirst { it.id == "continue_watching" && it.items.isNotEmpty() }
         .takeIf { it >= 0 } ?: rows.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0)
-    val targetItem = if (restoredRow >= 0) rows[targetRow].items.indexOfFirst { it.stableKey == focusedItemKey }.coerceAtLeast(0) else 0
-    val rowFocus = remember(rows.map { it.id }) { rows.map { FocusRequester() } }
-    val rowScroll = remember(rows.map { it.id }) { rows.map {
+    val targetItem = remember(rows, restoredRow, restoreItemKey) {
+        if (restoredRow >= 0) rows[targetRow].items.indexOfFirst { it.stableKey == restoreItemKey }.coerceAtLeast(0) else 0
+    }
+    val rowIds = remember(rows) { rows.map { it.id } }
+    val rowFocus = remember(rowIds) { rows.map { FocusRequester() } }
+    val rowScroll = remember(rowIds) { rows.map {
         val saved = homeScrollPositions["home-tv-row:" + it.id]
         androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
     } }
     val firstFocus = remember(focusRecoveryNonce) { FocusRequester() }
     val homeListState = rememberPageScrollState("home-tv")
-    DisposableEffect(rows.map { it.id }, rowScroll) {
+    DisposableEffect(rowIds, rowScroll) {
         onDispose { rows.forEachIndexed { index, row ->
             homeScrollPositions["home-tv-row:" + row.id] = rowScroll[index].firstVisibleItemIndex to rowScroll[index].firstVisibleItemScrollOffset
         } }
     }
     val homeScrollScope = rememberCoroutineScope()
+    var scrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val rowTopMarginPx = with(LocalDensity.current) {
         (18f * dimensions.uiScale).dp.roundToPx()
     }
@@ -1457,7 +1464,8 @@ private fun TelevisionHome(
                     while (next in rows.indices && rows[next].items.isEmpty()) next += step
                     if (next !in rows.indices) false else {
                         if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN) {
-                            homeScrollScope.launch {
+                            scrollJob?.cancel()
+                            scrollJob = homeScrollScope.launch {
                                 homeListState.scrollToItem(next)
                                 rowScroll[next].scrollToItem(0)
                                 withFrameNanos { }
@@ -1530,7 +1538,8 @@ private fun TelevisionHome(
                                         onFocused(row.id, item.stableKey)
                                         if (rowIndex != lastFocusedRowIndex) {
                                             lastFocusedRowIndex = rowIndex
-                                            homeScrollScope.launch {
+                                            scrollJob?.cancel()
+                                            scrollJob = homeScrollScope.launch {
                                                 delay(35)
                                                 homeListState.animateScrollToItem(
                                                     rowIndex,
@@ -1798,16 +1807,20 @@ private fun TelevisionLive(
         highlighted = rows.asSequence().flatMap { it.items.asSequence() }
             .firstOrNull { it.stableKey == key } ?: rows.first().items.firstOrNull()
     }
-    val targetRow = rows.indexOfFirst { it.id == focusedRowId }.takeIf { it >= 0 } ?: 0
-    val targetItem = rows.getOrNull(targetRow)?.items?.indexOfFirst {
-        it.stableKey == focusedItemKey
-    }?.takeIf { it >= 0 } ?: 0
+    val (restoreRowId, restoreItemKey) = remember(focusRecoveryNonce) { focusedRowId to focusedItemKey }
+    val targetRow = rows.indexOfFirst { it.id == restoreRowId }.coerceAtLeast(0)
+    val targetItem = remember(rows, targetRow, restoreItemKey) {
+        rows[targetRow].items.indexOfFirst { it.stableKey == restoreItemKey }.coerceAtLeast(0)
+    }
+    val rowStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
     val restore = remember(focusRecoveryNonce) { FocusRequester() }
     val liveListState = rememberLazyListState()
-    LaunchedEffect(rows.isNotEmpty(), focusRecoveryNonce, focusedItemKey) {
-        if (focusedItemKey.isNotBlank()) {
+    LaunchedEffect(focusRecoveryNonce, rows.any { it.id == restoreRowId }) {
+        if (restoreItemKey.isNotBlank() && rows[targetRow].id == restoreRowId) {
+            val horizontal = rowStates.getOrPut(restoreRowId) { androidx.compose.foundation.lazy.LazyListState() }
             liveListState.scrollToItem(targetRow + 1)
-            delay(80)
+            horizontal.scrollToItem(targetItem)
+            withFrameNanos { }
             runCatching { restore.requestFocus() }
         }
     }
@@ -1863,6 +1876,7 @@ private fun TelevisionLive(
                     ),
                 )
                 LazyRow(
+                    state = rowStates.getOrPut(row.id) { androidx.compose.foundation.lazy.LazyListState() },
                     modifier = Modifier.focusGroup(),
                     contentPadding = PaddingValues(
                         horizontal = dimensions.screenHorizontalPadding,
@@ -4164,7 +4178,9 @@ private fun AppImage(
     var activeModel by remember(model, fallbackModel) { mutableStateOf(model) }
     val imageContext = androidx.compose.ui.platform.LocalContext.current
     val lowPowerImages = remember(imageContext) {
-        DeviceProfile.detect(imageContext).isLowPower
+        val profile = (imageContext.applicationContext as? PrippiApplication)?.profile
+            ?: DeviceProfile.detect(imageContext)
+        profile.isLowPower || profile.isTelevision
     }
     val request = remember(activeModel, lowPowerImages) {
         ImageRequest.Builder(imageContext)
@@ -4185,6 +4201,20 @@ private fun AppImage(
             // nuova. Sulle box da 2 GB è uno spreco visibile durante lo scroll.
             .crossfade(!lowPowerImages)
             .build()
+    }
+    if (lowPowerImages) {
+        // Avoid a nested composition for every visible card on TV.
+        coil.compose.AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier,
+            error = androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Default.Info),
+            onError = {
+                if (fallbackModel != null && fallbackModel != activeModel) activeModel = fallbackModel
+            },
+        )
+        return
     }
     val placeholder: @Composable () -> Unit = {
         Box(
