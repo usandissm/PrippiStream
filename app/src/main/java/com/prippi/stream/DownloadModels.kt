@@ -21,10 +21,31 @@ data class DownloadEntry(
     val expectedBytes: Long = 0,
     val speedBytesPerSecond: Long = 0,
 ) {
-    val displayTitle: String
-        get() = if (showTitle.isNotBlank() && episode > 0) {
-            "$showTitle · S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')} · $title"
+    val displayTitle: String by lazy {
+        if (showTitle.isNotBlank() && episode > 0) {
+            listOf(
+                showTitle,
+                "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}",
+                episodeName(),
+            ).filter(String::isNotBlank).joinToString(" · ")
         } else title
+    }
+
+    /** The stored title is sometimes just the series name: fall back to the saved item. */
+    private fun episodeName(): String {
+        episodeNameOnly(title, showTitle).takeIf(String::isNotBlank)?.let { return it }
+        if (contentJson.isBlank()) return ""
+        val item = runCatching { JSONObject(contentJson) }.getOrNull() ?: return ""
+        val labels = item.optJSONObject("infoLabels")
+        return sequenceOf(
+            labels?.optString("episodeName").orEmpty(),
+            labels?.optString("title").orEmpty(),
+            item.optString("contentTitle"),
+            item.optString("title"),
+            item.optString("fulltitle"),
+        ).map { episodeNameOnly(cleanKodiText(it), showTitle) }
+            .firstOrNull(String::isNotBlank).orEmpty()
+    }
 
     val isComplete: Boolean get() = status == "done" && offlineAvailable
     val isActive: Boolean get() = status in setOf("queued", "downloading", "waiting_network")

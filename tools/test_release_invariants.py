@@ -92,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 122' in gradle
-assert 'versionName = "0.9.67"' in gradle
+assert 'versionCode = 123' in gradle
+assert 'versionName = "0.9.68"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle
@@ -129,12 +129,19 @@ for marker in (
     "last-crash.log",
     '\"/diagnostics\"',
     "PrippiDiagnosticsServer",
-    "maxSizePercent(when {",
-    "profile.isLowPower -> 0.06",
-    "profile.isTelevision -> 0.12",
-    "else -> 0.20",
+    "maxSizeBytes(imageBudgetMb(",
+    "TRIM_MEMORY_RUNNING_CRITICAL",
+    "cache.trimMemory(",
 ):
     assert marker in diagnostics
+
+render_policy = read("app/src/main/java/com/prippi/stream/RenderPolicy.kt")
+for marker in (
+    "profile.isLowPower -> (heapMb / 16).coerceIn(6, 16)",
+    "profile.isTelevision -> (heapMb / 10).coerceIn(16, 48)",
+    "else -> (heapMb / 6).coerceIn(16, 80)",
+):
+    assert marker in render_policy
 
 sanitizer = read(
     "app/src/main/java/com/prippi/stream/diagnostics/DiagnosticSanitizer.kt"

@@ -161,9 +161,9 @@ def _series_badge_exact_id(results, title, year):
     wanted = key(title)
     if not wanted:
         return ''
-    hits = {str(r['id']): str(r.get('first_air_date') or '')[:4]
+    hits = {str(r['id']): str(r.get('first_air_date') or r.get('release_date') or '')[:4]
             for r in results if isinstance(r, dict) and re.fullmatch(r'[1-9][0-9]{0,9}', str(r.get('id', '')))
-            and wanted in (key(r.get('name')), key(r.get('original_name')))}
+            and wanted in (key(r.get('name')), key(r.get('original_name')), key(r.get('title')), key(r.get('original_title')))}
     if len(hits) == 1:
         return next(iter(hits))
     dates = [tid for tid, date in hits.items() if year and date == str(year)]
@@ -171,13 +171,14 @@ def _series_badge_exact_id(results, title, year):
 
 
 def series_badge_tmdb(item_json='{}'):
-    """Small metadata-only lookup for a visible series missing an explicit ID."""
+    """Small metadata-only lookup for a visible title missing an explicit ID."""
     import re
     from urllib.parse import urlencode
     from urllib.request import urlopen
     init()
     from core.tmdb import host, api
     source = json.loads(item_json or '{}')
+    kind = 'movie' if source.get('_app_badge_type') == 'movie' else 'tv'
     info = source.get('infoLabels') or {}
     title = str(source.get('contentSerieName') or source.get('fulltitle') or source.get('title') or '').strip()
     imdb = str(info.get('imdb_id') or '').strip()
@@ -185,7 +186,7 @@ def series_badge_tmdb(item_json='{}'):
         path = '/find/' + imdb
         params = dict(api_key=api, external_source='imdb_id')
     elif 2 <= len(title) <= 140:
-        path = '/search/tv'
+        path = '/search/' + kind
         params = dict(api_key=api, query=title, language='it-IT', include_adult='false')
     else:
         return ''
@@ -199,7 +200,7 @@ def series_badge_tmdb(item_json='{}'):
     if not isinstance(payload, dict):
         return ''
     if path.startswith('/find/'):
-        ids = {str(r.get('id')) for r in payload.get('tv_results') or [] if isinstance(r, dict)
+        ids = {str(r.get('id')) for r in payload.get(kind + '_results') or [] if isinstance(r, dict)
                and re.fullmatch(r'[1-9][0-9]{0,9}', str(r.get('id')))}
         return next(iter(ids)) if len(ids) == 1 else ''
     return _series_badge_exact_id(payload.get('results') or [], title, info.get('year') or source.get('year'))
@@ -1844,7 +1845,11 @@ def _download_content(entry, include_queue=False):
             cached = _DOWNLOAD_CONTENT_CACHE.get(cache_key)
             if cached is not None:
                 return dict(cached)
-        result = _decode_download_content(entry)
+        result = _decode_download_content(entry, allow_fallback=False)
+        # Invalid legacy URLs may be identical across unrelated downloads.
+        # The fallback belongs to this entry only and must never enter the URL cache.
+        if result is None:
+            return _legacy_download_content(entry)
         if len(json.dumps(result, ensure_ascii=False)) <= 64 * 1024:
             with _DOWNLOAD_CONTENT_LOCK:
                 while len(_DOWNLOAD_CONTENT_CACHE) >= 32:
@@ -1854,7 +1859,7 @@ def _download_content(entry, include_queue=False):
     return _decode_download_content(entry, include_queue)
 
 
-def _decode_download_content(entry, include_queue=False):
+def _decode_download_content(entry, include_queue=False, allow_fallback=True):
     """Recover the ORIGINAL provider identity, never the temporary loopback URL."""
     from core.item import Item
     try:
@@ -1869,6 +1874,10 @@ def _decode_download_content(entry, include_queue=False):
             return _from_item(item)
     except Exception:
         pass
+    return _legacy_download_content(entry) if allow_fallback else None
+
+
+def _legacy_download_content(entry):
     # Older entries without an Item remain playable and keep their own progress.
     return dict(title=entry.get('title') or 'Download',
                 contentSerieName=entry.get('show_title') or '',

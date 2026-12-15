@@ -12,11 +12,25 @@ class TorrentStreamPolicyTest {
     @Test fun selectedFileOffsetsAreIncluded() {
         assertEquals(4..5,TorrentStreamPolicy.pieces(4500,1000,1024))
     }
-    @Test(expected=IllegalArgumentException::class) fun rejectsOversizedCache() {
-        TorrentStreamPolicy.checkCapacity(TorrentStreamPolicy.MAX_FILE_BYTES+1,Long.MAX_VALUE)
+    @Test fun rollingCacheForLargeFilesOnSmallDevices() {
+        val mib = 1024*1024
+        val w = TorrentStreamPolicy.Windows(3L*mib+1,20L*1024*mib,mib,3500L*mib)
+        assertTrue(w.budget in 256L*mib..1024L*mib)
+        assertTrue(2L*w.slotPieces*mib <= w.budget)
+        var first = w.video.first
+        while (first <= w.video.last) {
+            val slot = w.window(first)
+            assertEquals(first,slot.first)
+            assertTrue(slot.last<=w.video.last && slot.count()<=w.slotPieces)
+            assertTrue(w.ahead(slot.last,slot.last).last==slot.last)
+            first = slot.last+1
+        }
+        assertEquals(3,w.window(3).first)
+        assertEquals(20483,w.video.last)
+        assertEquals(1024L*mib,TorrentStreamPolicy.Windows(0,100000000000L,mib,8000L*mib).budget)
     }
     @Test(expected=IllegalArgumentException::class) fun preservesFreeSpaceReserve() {
-        TorrentStreamPolicy.checkCapacity(1000,TorrentStreamPolicy.FREE_RESERVE_BYTES+999)
+        TorrentStreamPolicy.Windows(0,1000,1024,TorrentStreamPolicy.FREE_RESERVE_BYTES+999)
     }
     @Test fun excludesSamplesAndNonVideoFiles() {
         assertTrue(TorrentStreamPolicy.isVideo("Season/movie.mkv"))

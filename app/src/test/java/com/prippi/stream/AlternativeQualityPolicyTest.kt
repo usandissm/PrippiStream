@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AlternativeQualityPolicyTest {
+    @Test fun qualityRowsSortAllResolutionsAndKeepDuplicateHeights() {
+        assertEquals(listOf(1,3,2,0,4),AlternativeQualityPolicy.qualityOrder(listOf(720,2160,1080,2160,480)))
+    }
+
+    @Test fun fallbackTriesEachPeerAtSameHeightBeforeDescending() {
+        val first=source(2160).copy(url="first",manifest="torrent")
+        val second=first.copy(url="second")
+        val hd=first.copy(url="fhd",maxVideoHeight=1080)
+        val other=hd.copy(url="fhd2")
+        val standard=first.copy(url="standard",manifest="hls",maxVideoHeight=720)
+        assertEquals(listOf(second,hd,other,standard),
+            TorrentAutoQuality.fallback(2160,listOf(first,hd,second,other,second),listOf(standard),setOf("first")))
+        assertEquals(listOf(standard),
+            TorrentAutoQuality.fallback(1080,listOf(first,hd,second,other),listOf(standard),setOf("fhd","fhd2")))
+    }
     private fun source(height:Int,label:String="Sorgente")=PlaybackRequest("https://example.invalid/video","","progressive","it","{}",label=label,maxVideoHeight=height)
 
     @Test fun excludesSameAndLowerQuality() {

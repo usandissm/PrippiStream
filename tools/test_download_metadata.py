@@ -46,7 +46,10 @@ class MetadataTest(unittest.TestCase):
     def test_new_download_retains_full_queue_metadata(self):
         item = Item(title='One', contentType='episode')
         item._app_episode_queue = [{'title': 'One'}, {'title': 'Two'}]
-        self.assertEqual(2, len(bridge._download_content({'item_url': item.tourl()})['_app_episode_queue']))
+        entry = {'item_url': item.tourl()}
+        self.assertNotIn('_app_episode_queue', bridge._download_content(entry))
+        self.assertEqual(2, len(bridge._download_content(entry, include_queue=True)['_app_episode_queue']))
+        self.assertNotIn('_app_episode_queue', bridge._download_content(entry))
 
     def test_damaged_legacy_metadata_has_safe_fallback(self):
         result = bridge._download_content({'key':'old', 'title':'Film', 'type':'movie'})

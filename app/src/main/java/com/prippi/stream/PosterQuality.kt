@@ -50,7 +50,8 @@ internal object PosterQuality {
     fun rememberPlayback(item: ContentItem, width: Int, height: Int, now: Long = System.currentTimeMillis()) {
         if (!supports(item) || item.isSeries && !item.isEpisode ||
             item.isEpisode && (item.season <= 0 || item.episode <= 0)) return
-        val resolution = observedHeight(width, height)
+        val measured = observedHeight(width, height)
+        val resolution = if(item.channel=="streamingcommunity")minOf(720,measured) else measured
         if (resolution == 0) return
         val key = contentKey(item)
         val old = observed.remove(key)

@@ -22,6 +22,8 @@ enum class AppPage { HOME, SEARCH, CHANNELS, LIVE, DOWNLOADS, BROWSE, SETTINGS, 
 data class AppUiState(
     val page: AppPage = AppPage.HOME,
     val returnPage: AppPage = AppPage.HOME,
+    val resultsQuery: String = "",
+    val searchOrigin: AppPage = AppPage.HOME,
     val homeRows: List<HomeRow> = emptyList(),
     val liveRows: List<HomeRow> = emptyList(),
     val results: List<ContentItem> = emptyList(),
@@ -383,8 +385,9 @@ class MainViewModel(
                 }
                 if (rows.isNotEmpty() && state.page == AppPage.HOME) {
                     val previous = state.homeRows
-                    val candidate = withContinueWatching(rows)
-                    val nextRows = withContext(Dispatchers.Default) { reuseRows(previous, candidate) }
+                    val nextRows = withContext(Dispatchers.IO) {
+                        reuseRows(previous, withContinueWatching(rows))
+                    }
                     if (nextRows !== previous && previous === state.homeRows && state.page == AppPage.HOME && !uiPaused) {
                         state = state.copy(homeRows = nextRows)
                         withContext(Dispatchers.IO) { homeSnapshotStore.save(rows) }
@@ -425,11 +428,13 @@ class MainViewModel(
             val (items, history) = withContext(Dispatchers.IO) {
                 repository.search(query, channel) to repository.saveSearch(query)
             }
-            val sourcePage = if (state.page == AppPage.SEARCH) state.returnPage else AppPage.HOME
+            val sourcePage = if (state.page == AppPage.SEARCH) state.searchOrigin else AppPage.HOME
             state = state.copy(
                 page = AppPage.SEARCH,
                 returnPage = sourcePage,
                 results = applyStoredProgress(items),
+                resultsQuery = query,
+                searchOrigin = sourcePage,
                 searchFilter = "all",
                 searchHistory = history,
                 selectedItem = null,
@@ -600,7 +605,12 @@ class MainViewModel(
         onReady: (ContentItem, PlaybackRequest) -> Unit,
     ) = runTask {
         if (item.isLive) error("Le dirette non possono essere scaricate")
-        val playback = withContext(Dispatchers.IO) { runCatching { repository.playback(item) }.getOrNull() }
+        val playback = withContext(Dispatchers.IO) {
+            ExperimentalTorrentAccess.prefetch(listOf(item))
+            val standard = runCatching { repository.playback(item) }.getOrNull()
+            awaitScAlternatives(item)
+            standard
+        }
             ?: OfflineVodPolicy.alternatives(item).firstOrNull()?.sources?.firstOrNull()
             ?: error("Nessuna sorgente disponibile per il download")
         if (playback.drmType.isNotBlank()) error("Questo contenuto protetto non è disponibile per il download offline")
@@ -746,6 +756,8 @@ class MainViewModel(
             state = state.copy(
                 page = AppPage.SEARCH,
                 returnPage = AppPage.BROWSE,
+                searchOrigin = AppPage.BROWSE,
+                resultsQuery = "",
                 returnTitle = state.pageTitle,
                 searchChannel = item.channel,
                 query = "",
@@ -976,7 +988,12 @@ class MainViewModel(
             launchOffline(offline,library,onPlayback,resume)
             return@runTask
         }
-        val playbacks = withContext(Dispatchers.IO) { repository.playbackCandidates(playbackItem) }
+        val playbacks = withContext(Dispatchers.IO) {
+            ExperimentalTorrentAccess.prefetch(listOf(playbackItem))
+            val standard = repository.playbackCandidates(playbackItem)
+            awaitScAlternatives(playbackItem)
+            standard.ifEmpty { ExperimentalTorrentAccess.manualCandidates(playbackItem) }
+        }
         if (playbacks.isEmpty()) error("Nessuna sorgente disponibile")
         val startMs = if (resume) progressStore.find(playbackItem)?.let{
             OfflinePlaybackPolicy.resumePosition(null,it,true)
@@ -991,6 +1008,14 @@ class MainViewModel(
             }
         }
         onPlayback(playbackItem.copy(rawJson = payload.toString()), playbacks, startMs)
+    }
+
+    private suspend fun awaitScAlternatives(item: ContentItem) {
+        if (item.channel != "streamingcommunity" || item.isLive) return
+        withTimeoutOrNull(1_600) {
+            while (ExperimentalTorrentAccess.lookupPending(item) &&
+                ExperimentalTorrentAccess.manualCandidates(item).isEmpty()) delay(200)
+        }
     }
 
     fun playLive(
@@ -1031,12 +1056,13 @@ class MainViewModel(
                     page = target,
                     selectedItem = null,
                     episodes = emptyList(),
-                    pageTitle = if (target == AppPage.SEARCH) state.returnTitle else "PrippiStream",
+                    pageTitle = if (target == AppPage.SEARCH || target == AppPage.BROWSE) state.returnTitle else "PrippiStream",
+                    returnPage = if (target == AppPage.SEARCH) state.searchOrigin else state.returnPage,
                     error = null,
                 )
             }
             AppPage.SEARCH -> {
-                val target = state.returnPage
+                val target = state.searchOrigin
                 state = state.copy(
                     page = target,
                     results = emptyList(),

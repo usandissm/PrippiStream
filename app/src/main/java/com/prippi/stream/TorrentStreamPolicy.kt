@@ -2,10 +2,19 @@ package com.prippi.stream
 
 /** Arithmetic shared by the disk gate and unit tests. No native library required. */
 object TorrentStreamPolicy {
-    const val MAX_FILE_BYTES = 12L * 1024 * 1024 * 1024
     const val FREE_RESERVE_BYTES = 2L * 1024 * 1024 * 1024
     const val READ_AHEAD_BYTES = 16L * 1024 * 1024
     const val PIECE_TIMEOUT_MS = 25_000L
+
+    /**
+     * Rough payload needed before a first frame: container header plus the first pieces
+     * read in order. Only an estimate for the startup ETA, never a progress percentage.
+     */
+    fun startupBytes(pieceLength: Long): Long? {
+        if (pieceLength <= 0) return null
+        val mib = 1024L * 1024
+        return (pieceLength * 3).coerceIn(8 * mib, 64 * mib)
+    }
 
     fun pieces(offset: Long, length: Long, pieceLength: Int): IntRange {
         require(offset >= 0 && length > 0 && pieceLength > 0)
@@ -14,10 +23,25 @@ object TorrentStreamPolicy {
         return (offset / pieceLength).toInt()..(end / pieceLength).toInt()
     }
 
-    fun checkCapacity(fileBytes: Long, freeBytes: Long) {
-        require(fileBytes in 1..MAX_FILE_BYTES) { "File oltre il limite cache torrent di 12 GiB" }
-        require(freeBytes >= fileBytes + FREE_RESERVE_BYTES) {
-            "Spazio insufficiente: servono il file selezionato e 2 GiB di riserva"
+    /** Two sparse slots, including the boundary pieces shared with adjacent files. */
+    class Windows(offset: Long, size: Long, val pieceLength: Int, freeBytes: Long) {
+        val video = pieces(offset, size, pieceLength)
+        private val mib = 1024L * 1024
+        private val available = (freeBytes - FREE_RESERVE_BYTES - 32*mib).coerceAtLeast(0)
+        val budget = (available / 2).coerceIn(256*mib, 1024*mib)
+        val slotPieces = (budget / 2 / pieceLength).toInt()
+        init {
+            require(slotPieces > 0 && available >= minOf(budget, (video.last-video.first+1L)*pieceLength)) {
+                "Spazio insufficiente per il buffer temporaneo e la riserva di sistema"
+            }
+        }
+        fun window(first: Int): IntRange {
+            require(first in video)
+            return first..minOf(video.last.toLong(), first.toLong()+slotPieces-1).toInt()
+        }
+        fun ahead(first: Int, end: Int): IntRange {
+            val count = maxOf(2L, (READ_AHEAD_BYTES + pieceLength - 1) / pieceLength)
+            return first..minOf(end.toLong(), first+count-1).toInt()
         }
     }
 

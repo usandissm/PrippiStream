@@ -25,13 +25,14 @@ internal object SeriesBadgeIdentity {
     }
 
     fun aliasKey(item: ContentItem, raw: JSONObject = item.toJson()): String? {
-        if (!item.isSeries || item.isEpisode || item.isLive || item.isEvent) return null
+        if (item.isEpisode || item.isLive || item.isEvent || !PosterQuality.supports(item)) return null
+        val type = if(item.isSeries) "tv" else "movie"
         val title = item.title.trim().lowercase(java.util.Locale.ROOT)
         if (title.length !in 2..140) return null
         val providerId = if (item.channel == "streamingcommunity") {
             val path = runCatching { java.net.URI(raw.optString("url")).path }.getOrNull().orEmpty()
             scPath.find(path)?.groupValues?.get(1)
         } else null
-        return providerId?.let { "sc:tv:$it" } ?: "${item.channel}:tv:${item.year}:$title"
+        return providerId?.let { "sc:$type:$it" } ?: "${item.channel}:$type:${item.year}:$title"
     }
 }

@@ -29,6 +29,18 @@ internal class TorrentAutoQuality {
     }
 
     companion object {
+        fun sourceKey(request: PlaybackRequest) = TorrentSourcePolicy.sourceId(request.url) ?: request.url
+
+        fun retain(visible: List<PlaybackRequest>, retained: List<PlaybackRequest>): List<PlaybackRequest> =
+            (visible + retained).filter { it.manifest == "torrent" }.distinctBy(::sourceKey)
+
+        fun fallback(current: Int, candidates: List<PlaybackRequest>, standard: List<PlaybackRequest>,
+                     tried: Set<String>): List<PlaybackRequest> =
+            candidates.filter { it.manifest == "torrent" && it.maxVideoHeight in 1080..current &&
+                sourceKey(it) !in tried }
+                .distinctBy(::sourceKey).sortedByDescending { it.maxVideoHeight } +
+                standard.filter { it.manifest != "torrent" }.distinct()
+
         fun lower(current: Int, alternatives: List<PlaybackRequest>, standard: List<PlaybackRequest>): List<PlaybackRequest> {
             if (current !in setOf(1080, 2160)) return emptyList()
             val fhd = alternatives.filter {

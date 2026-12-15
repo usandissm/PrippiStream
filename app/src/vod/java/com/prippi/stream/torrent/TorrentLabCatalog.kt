@@ -93,11 +93,10 @@ class TorrentLabCatalog(private val context: Context) : TorrentSourceIndex {
     override fun candidates(item: ContentItem): List<PlaybackRequest> = candidates(item,false)
     override fun manualCandidates(item: ContentItem): List<PlaybackRequest> = candidates(item,true)
     private fun candidates(item: ContentItem, manual:Boolean): List<PlaybackRequest> {
-        if(item.isLive || item.isEvent || item.isSeries)return emptyList()
+        if(item.isLive || item.isEvent || (item.isSeries && !item.isEpisode))return emptyList()
         if(!settingsReady || !enabled)return emptyList()
         val type=if(item.isEpisode)"tv" else "movie"
-        val parent=item.toJson().optJSONObject("_app_series_parent")
-        val id=parent?.let { ContentItem.fromJson(it).tmdbId }?.takeIf{it.isNotBlank()} ?: item.tmdbId
+        val id=reader.identity(item) ?: return emptyList()
         if(id.isBlank())return emptyList()
         val rows=reader.cached(item)
         val localHealth=healthSnapshot;val now=System.currentTimeMillis()
@@ -107,15 +106,17 @@ class TorrentLabCatalog(private val context: Context) : TorrentSourceIndex {
                 compatible(r,localHealth,now,manual)
         }.sortedWith(compareByDescending<org.json.JSONObject>{it.optInt("height")}.thenBy{it.optBoolean("hdr")})
             .distinctBy{Triple(TorrentSourcePolicy.sourceId(it.optString("magnet")),it.optInt("season"),it.optInt("episode"))}
-            .groupBy{it.optInt("height") to it.optString("dynamic_range","unknown")}.values.flatMap{it.take(2)}.take(12).map { r ->
+            .take(12).map { r ->
             val uri=r.optString("magnet")+if(type=="tv")"&prippi_s=${item.season}&prippi_e=${item.episode}" else ""
             PlaybackRequest(uri,"","torrent","it","{}",
             label="Alternativa ${r.optInt("height")}p",server="torrent_lab",subtitlesEnabled=true,
+                requiresMain10 = r.optInt("bit_depth")==10 || r.optString("profile").lowercase().replace(" ","")=="main10",
                 maxVideoHeight=r.optInt("height"),textLanguage="it",videoCodec=r.optString("codec","unknown"),dynamicRange=r.optString("dynamic_range","unknown")) }.also{result->
             android.util.Log.i("PrippiVod","candidates type=$type tmdb=$id season=${item.season} episode=${item.episode} cached=${rows.size} eligible=${result.size} cap=$maxHeight hdr=$allowHdr")
         }
     }
     override fun prefetch(items:List<ContentItem>) { reader.prefetch(items) }
+    override fun lookupPending(item:ContentItem):Boolean = reader.lookupPending(item)
 
     companion object {
     fun save(context: Context,releases: List<ForumReleaseParser.Release>) {

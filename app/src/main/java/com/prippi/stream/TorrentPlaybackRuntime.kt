@@ -5,7 +5,16 @@ import androidx.media3.datasource.DataSource
 
 /** Player-owned runtime shared by ordinary builds and the diagnostic variant. */
 interface TorrentPlaybackRuntime : AutoCloseable {
-    fun dataSource(context: Context, uri: String, status: (String) -> Unit): DataSource.Factory
+    enum class Phase { DISCOVERY, PREPARING, TRANSFER }
+    /** [downloadedBytes]: payload received by this source; [startupBytes]: rough amount needed for a first frame. */
+    data class Status(
+        val phase: Phase,
+        val bytesPerSecond: Int? = null,
+        val peers: Int? = null,
+        val downloadedBytes: Long? = null,
+        val startupBytes: Long? = null,
+    )
+    fun dataSource(context: Context, uri: String, status: (Status) -> Unit): DataSource.Factory
     fun setPaused(paused: Boolean)
     fun attachPlayer(player: androidx.media3.common.Player, finish: () -> Unit)
 
@@ -26,6 +35,7 @@ interface TorrentSourceIndex {
     fun discover(item: ContentItem, callback: (List<PlaybackRequest>) -> Unit): Boolean
     fun cancelDiscovery()
     fun prefetch(items:List<ContentItem>) {}
+    fun lookupPending(item:ContentItem):Boolean = false
     fun prefetchBadge(item: ContentItem): Boolean = true
     fun badgeHeight(item: ContentItem): Int = 0
     fun sourceFailed(uri:String) {}
@@ -50,6 +60,7 @@ object ExperimentalTorrentAccess {
         if(BuildConfig.TORRENT_LAB)runCatching{index?.discover(item,callback)==true}.getOrDefault(false) else false
     fun cancelDiscovery() { if(BuildConfig.TORRENT_LAB)index?.cancelDiscovery() }
     fun prefetch(items:List<ContentItem>) { runCatching{index?.prefetch(items)} }
+    fun lookupPending(item:ContentItem):Boolean = runCatching{index?.lookupPending(item)==true}.getOrDefault(false)
     fun prefetchBadge(item: ContentItem) = runCatching { index?.prefetchBadge(item) ?: true }.getOrDefault(true)
     fun badgeHeight(item: ContentItem) = runCatching { index?.badgeHeight(item) ?: 0 }.getOrDefault(0)
     fun sourceFailed(uri:String) { runCatching{index?.sourceFailed(uri)} }

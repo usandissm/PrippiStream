@@ -36,6 +36,15 @@ class VodIndexReader private constructor(private val context:Context) {
             load()
             runCatching {
                 val codecs=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                val decodersOnly = codecs.filterNot { it.isEncoder }
+                PlaybackCompatibility.decoderTypes = decodersOnly.flatMap { it.supportedTypes.toList() }.map { it.lowercase() }.toSet()
+                val hevc = decodersOnly.filter { it.supportedTypes.contains("video/hevc") }
+                val levels = hevc.map { runCatching { it.getCapabilitiesForType("video/hevc").profileLevels }.getOrNull() }
+                PlaybackCompatibility.main10 = if (levels.isEmpty() || levels.any { it == null || it.isEmpty() }) null
+                else levels.any { profiles -> profiles!!.any { p -> p.profile in setOf(
+                    android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                    android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+                    android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus) } }
                 hdrOutputs=context.getSystemService(android.view.WindowManager::class.java).defaultDisplay.hdrCapabilities?.supportedHdrTypes?.toSet().orEmpty()
                 for(mime in listOf("video/avc","video/hevc","video/av01","video/dolby-vision"))for(height in listOf(1080,2160)) {
                     val matching=codecs.filter{c->!c.isEncoder && c.supportedTypes.any{it.equals(mime,true)} &&
@@ -67,14 +76,15 @@ class VodIndexReader private constructor(private val context:Context) {
         if(item.isLive || item.isEvent || raw.optString("_app_offline_download_key").isNotBlank())return null
         val parent=raw.optJSONObject("_app_series_parent")?.let{ContentItem.fromJson(it)}
         val type=if(item.isSeries || item.isEpisode)"tv" else "movie"
-        val id=(if(forBadge && type=="tv") SeriesBadgeIdentity.explicitId(item,raw)
-            ?: badgeAlias(item,raw)?.id else parent?.tmdbId?.takeIf{it.isNotBlank()}) ?: item.tmdbId
+        val id=identity(item,raw,forBadge) ?: return null
         val season=if(type=="tv")item.season.takeIf{it>0} ?: 1 else 0
         if(VodCachePolicy.key(type,id,season)==null)return null
         val title=(parent?.title?.takeIf{it.isNotBlank()} ?: item.title).replace(Regex("[\\x00-\\x1f]")," ").take(140)
         if(title.length<2)return null
         return JSONObject().put("type",type).put("tmdb",id).put("season",season).put("episode",0).put("title",title)
     }
+    fun identity(item:ContentItem, raw:JSONObject=item.toJson(), forBadge:Boolean=false):String? =
+        SeriesBadgeIdentity.explicitId(item,raw) ?: badgeAlias(item,raw)?.id.takeIf{forBadge || !item.isEpisode}
     private fun key(q:JSONObject)=VodCachePolicy.key(q.optString("type"),q.optString("tmdb"),q.optInt("season"))
     private fun entry(key: String) = listOfNotNull(cache[key], badgeCache[key]).maxByOrNull { it.at }
     fun cached(item:ContentItem, wholeSeries:Boolean=false, forBadge:Boolean=false):List<JSONObject> {
@@ -113,6 +123,7 @@ class VodIndexReader private constructor(private val context:Context) {
     fun prefetch(items:List<ContentItem>) {
         items.asSequence().mapNotNull{runCatching{query(it)}.getOrNull()}.distinctBy{key(it)}.take(8).forEach{schedule(it)}
     }
+    fun lookupPending(item:ContentItem):Boolean = query(item)?.let(::key)?.let(pending::contains)==true
     private fun badgeAlias(item:ContentItem,raw:JSONObject=item.toJson()) =
         SeriesBadgeIdentity.aliasKey(item,raw)?.let{badgeAliases[it]}?.takeIf{
             val ttl=if(it.id!=null)VodCachePolicy.MAX_AGE_MS else VodCachePolicy.MISS_MS
@@ -128,7 +139,10 @@ class VodIndexReader private constructor(private val context:Context) {
         try {
             badgeResolver.execute {
                 try {
-                    val id=runCatching { SeriesBadgeIdentity.validId(PythonBridge.seriesBadgeTmdb(raw)) }.getOrNull()
+                    val id=runCatching {
+                        val query=JSONObject(raw.toString()).put("_app_badge_type",if(item.isSeries)"tv" else "movie")
+                        SeriesBadgeIdentity.validId(PythonBridge.seriesBadgeTmdb(query))
+                    }.getOrNull()
                     badgeAliases[alias]=BadgeAlias(id,System.currentTimeMillis())
                     while(badgeAliases.size>128)badgeAliases.minByOrNull{it.value.at}?.let{badgeAliases.remove(it.key)}
                     if(id!=null) {

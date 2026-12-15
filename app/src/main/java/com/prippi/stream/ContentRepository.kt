@@ -166,7 +166,8 @@ class ContentRepository {
         return playbackCandidates(item)
     }
 
-    fun playbackCandidates(item: ContentItem, useAuthorizedSc: Boolean = true): List<PlaybackRequest> {
+    fun playbackCandidates(item: ContentItem): List<PlaybackRequest> {
+        val standardSc = item.channel == "streamingcommunity" && !item.isLive
         if (item.isEvent) {
             return runCatching {
                 PythonBridge.eventPlaybackCandidates(item.toJson()).map { PlaybackRequest.fromJson(it) }
@@ -194,23 +195,11 @@ class ContentRepository {
         }
 
         val raw = item.toJson().apply { put("channel", item.channel) }
-        if (!item.isLive && !item.isSeries && !item.isEpisode && item.tmdbId.isNotBlank()) {
+        if (!standardSc && !item.isLive && !item.isSeries && !item.isEpisode && item.tmdbId.isNotBlank()) {
             runCatching { PythonBridge.resolve4k(raw) }
                 .getOrNull()
                 ?.takeIf { it.optString("url").isNotBlank() }
                 ?.let { preResolved += PlaybackRequest.fromJson(it) }
-        }
-        if (useAuthorizedSc && !item.isLive && item.channel == "streamingcommunity") {
-            val authorized = runCatching { PythonBridge.authorizedScCandidate(raw) }.getOrNull()
-            if (authorized != null && authorized.optString("url").isNotBlank()) {
-                // Resolve the public source only if needed, so its signed URL is still fresh.
-                val freeItem = org.json.JSONObject(raw.toString()).apply {
-                    remove("_app_episode_queue")
-                    remove("_app_fallback_items")
-                }
-                val primary = PlaybackRequest.fromJson(authorized).copy(scFreeFallbackJson = freeItem.toString())
-                return preResolved + listOf(primary, primary.copy(url = "", bootstrapUrl = "", manifest = "sc_free_fallback"))
-            }
         }
         if (preResolved.isNotEmpty() && raw.optString("url").isBlank()) {
             val fhd = runCatching { PythonBridge.fhdFor4k(raw) }.getOrNull()
@@ -238,6 +227,7 @@ class ContentRepository {
             request.url.isNotBlank() && request.url.substringBefore('?').substringAfterLast('.', "")
                 .lowercase() !in imageExtensions
         }).distinctBy { request -> request.url.substringBefore('|') }
+            .map { if (standardSc) it.copy(maxVideoHeight = it.maxVideoHeight.takeIf { h -> h in 1..720 } ?: 720) else it }
     }
 
     private companion object {
