@@ -150,10 +150,12 @@ fun PrippiTheme(profile: DeviceProfile, content: @Composable () -> Unit) {
             configuration.screenHeightDp,
         )
     }
-    val typography = when (profile.formFactor) {
-        FormFactor.PHONE -> PhoneTypography
-        FormFactor.TABLET -> TabletTypography
-        FormFactor.TELEVISION -> televisionTypography(dimensions.uiScale)
+    val typography = androidx.compose.runtime.remember(profile.formFactor, dimensions.uiScale) {
+        when (profile.formFactor) {
+            FormFactor.PHONE -> PhoneTypography
+            FormFactor.TABLET -> TabletTypography
+            FormFactor.TELEVISION -> televisionTypography(dimensions.uiScale)
+        }
     }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalPrippiDimensions provides dimensions,

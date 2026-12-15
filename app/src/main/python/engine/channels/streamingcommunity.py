@@ -3,7 +3,7 @@
 # Canale per StreamingCommunity
 # ------------------------------------------------------------
 
-import json, os, re, sys
+import json, os, re, sys, threading, time
 PY3 = False
 if sys.version_info[0] >= 3: PY3 = True
 
@@ -26,9 +26,22 @@ host = config.get_channel_url()
 # Keep the daily channels.json update authoritative for future migrations while
 # repairing the known stale values before the first request.
 _STALE_HOSTS = ('streamingcommunityz.plus', 'streamingcommunityz.tech')
-_WORKING_FALLBACK = 'https://streamingcommunityz.run'
-if any(stale in (host or '').lower() for stale in _STALE_HOSTS):
-    host = _WORKING_FALLBACK
+_FALLBACKS = ('https://streamingcommunityz.sarl', 'https://streamingcommunityz.place',
+              'https://streamingcommunityz.run')
+_HOST_LOCK = threading.RLock()
+_last_host_check = None
+
+
+def _catalog_origin(url):
+    try:
+        parts = urllib_parse.urlsplit(url or '')
+        if (parts.scheme == 'https' and parts.port in (None, 443) and
+                not parts.username and not parts.password and
+                re.fullmatch(r'(?:www\.)?streamingcommunityz?\.[a-z0-9-]+(?:\.[a-z]{2})?', parts.hostname or '')):
+            return 'https://' + parts.netloc.lower()
+    except ValueError:
+        pass
+    return ''
 
 
 def _current_url(url):
@@ -36,7 +49,7 @@ def _current_url(url):
     try:
         parsed = urllib_parse.urlsplit(url or '')
         current = urllib_parse.urlsplit(host or '')
-        if parsed.netloc and current.netloc and parsed.netloc != current.netloc:
+        if _catalog_origin(url) and current.netloc and parsed.netloc != current.netloc:
             return urllib_parse.urlunsplit((current.scheme or 'https', current.netloc,
                                             parsed.path, parsed.query, parsed.fragment))
     except Exception:
@@ -44,36 +57,50 @@ def _current_url(url):
     return url
 
 
-def refresh_host_on_startup():
+def refresh_host_on_startup(failed_host=None):
     """Validate and persist the current SC host once per app/Kodi opening.
 
     This runs before Android loads Home, so stale cached URLs never win a race
     against the asynchronous channels.json sync. Redirects are followed and the
     final domain is written both to the runtime channels map and channel cache.
     """
+    global host, _last_host_check
+    with _HOST_LOCK:
+        if failed_host and failed_host != _catalog_origin(host):
+            return host  # Another Home worker already switched.
+        now = time.monotonic()
+        if _last_host_check and now - _last_host_check[0] < 30:
+            if not failed_host or not _last_host_check[1] or now - _last_host_check[0] < 2:
+                return _last_host_check[1]
+        result = _probe_catalog_hosts(failed_host)
+        _last_host_check = (time.monotonic(), result)
+        return result
+
+
+def _probe_catalog_hosts(failed_host=None):
     global host
-    candidates = []
-    for value in (host, _WORKING_FALLBACK):
-        value = (value or '').rstrip('/')
-        if value and value not in candidates:
-            candidates.append(value)
+    preferred = _catalog_origin(host)
+    candidates = dict.fromkeys((preferred,) + _FALLBACKS)
     for candidate in candidates:
+        if not candidate or candidate == failed_host or urllib_parse.urlsplit(candidate).hostname in _STALE_HOSTS:
+            continue
         try:
-            response = httptools.downloadpage(candidate, follow_redirects=True,
-                                              verify=False, timeout=8)
+            response = httptools.downloadpage(candidate + '/it', follow_redirects=True,
+                                              verify=True, timeout=4)
             raw = getattr(response, 'data', '') or ''
-            final = (getattr(response, 'url', '') or candidate).rstrip('/')
-            if 'data-page=' not in raw:
+            final = _catalog_origin(getattr(response, 'url', '') or candidate)
+            match = re.search(r'data-page="([^"]+)', raw)
+            payload = jsontools.load(support.scrapertools.decodeHtmlentities(match[1])) if match else None
+            if not getattr(response, 'success', False) or not final or final == failed_host or not isinstance(payload, dict) or not (payload.get('props') or {}).get('sliders'):
                 continue
-            parsed = urllib_parse.urlsplit(final)
-            if not parsed.netloc:
-                continue
-            host = '%s://%s' % (parsed.scheme or 'https', parsed.netloc)
+            host = final
             try:
                 config.channels_data.setdefault('direct', {})['streamingcommunity'] = host
                 runtime_file = os.path.join(config.get_runtime_path(), 'channels.json')
-                with open(runtime_file, 'w', encoding='utf-8') as stream:
+                staging = runtime_file + '.sc-tmp'
+                with open(staging, 'w', encoding='utf-8') as stream:
                     json.dump(config.channels_data, stream, ensure_ascii=False, indent=2)
+                os.replace(staging, runtime_file)
             except Exception as exc:
                 logger.error('[SC] cannot persist runtime host: %s' % str(exc)[:120])
             try:
@@ -85,7 +112,7 @@ def refresh_host_on_startup():
         except Exception as exc:
             logger.error('[SC] startup probe %s: %s' % (candidate, str(exc)[:120]))
     logger.error('[SC] startup host validation failed; keeping %s' % host)
-    return host
+    return ''
 
 
 def findhost(url):
@@ -96,36 +123,38 @@ def findhost(url):
     (never empty) so callers always get a usable host.
     """
     try:
-        resp = httptools.downloadpage(url, follow_redirects=True, verify=False)
-        final = (getattr(resp, 'url', '') or '').rstrip('/')
-        if final:
-            from core import scrapertools as _st
-            dom = _st.get_domain_from_url(final)
-            if dom:
-                return 'https://' + dom
+        resp = httptools.downloadpage(url, follow_redirects=True, verify=True, timeout=4)
+        final = _catalog_origin(getattr(resp, 'url', ''))
+        if final and getattr(resp, 'success', False):
+            return final
     except Exception:
         pass
     return url.rstrip('/')
 
 
-def _refresh_host():
-    """Re-discover the SC domain on a fetch failure and self-heal the module host.
+def catalog_page(url):
+    """Fetch metadata over verified HTTPS; retry the same path on a validated host."""
+    url = _current_url(url)
+    if not _catalog_origin(url):
+        return ''
 
-    Primary host stays the cron-updated `direct` value; this only kicks in when a
-    request comes back empty (domain moved between daily syncs). Mirrors the
-    AnimeUnity pattern. Returns True if the host changed.
-    """
-    global host
-    try:
-        new_host = config.get_channel_url(findhost, name='streamingcommunity',
-                                          forceFindhost=True)
-        if new_host and new_host.rstrip('/') != (host or '').rstrip('/'):
-            logger.info('[SC] host re-discovered: %s' % new_host)
-            host = new_host
-            return True
-    except Exception as exc:
-        logger.error('[SC] host refresh failed: %s' % str(exc))
-    return False
+    def request(page):
+        try:
+            response = httptools.downloadpage(page, verify=True, timeout=7)
+            raw = getattr(response, 'data', '') or ''
+            if (getattr(response, 'success', False) and
+                    _catalog_origin(getattr(response, 'url', '') or page) and 'data-page=' in raw):
+                return raw
+        except Exception as exc:
+            logger.debug('[SC] catalogue request failed: %s' % type(exc).__name__)
+        return ''
+
+    raw = request(url)
+    if raw:
+        return raw
+    replacement = refresh_host_on_startup(failed_host=_catalog_origin(url))
+    retry = _current_url(url)
+    return request(retry) if replacement and retry != url else ''
 
 # def getHeaders(forced=False):
 #     global headers
@@ -172,23 +201,11 @@ def mainlist(item):
 
 
 def get_data(url):
-    url = _current_url(url)
-    raw = support.match(url, patron='data-page="([^"]+)', debug=False).match
-    # Self-heal: empty page usually means the SC domain moved. Re-discover via
-    # findhost, rebuild the URL against the new host and retry once.
-    if not raw and _refresh_host():
-        try:
-            old_dom = support.scrapertools.get_domain_from_url(url)
-            new_dom = support.scrapertools.get_domain_from_url(host)
-            if old_dom and new_dom and old_dom != new_dom:
-                url = url.replace(old_dom, new_dom)
-        except Exception:
-            pass
-        raw = support.match(url, patron='data-page="([^"]+)', debug=False).match
-    if not raw:
+    match = re.search(r'data-page="([^"]+)', catalog_page(url))
+    if not match:
         logger.error('[SC] empty data-page response: %s' % str(url)[:180])
         return {}
-    data = jsontools.load(support.scrapertools.decodeHtmlentities(raw))
+    data = jsontools.load(support.scrapertools.decodeHtmlentities(match[1]))
     return data if isinstance(data, dict) else {}
 
 

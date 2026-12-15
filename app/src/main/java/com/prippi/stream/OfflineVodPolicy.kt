@@ -49,5 +49,5 @@ internal object OfflineVodPolicy {
         if(total>done && done>=0 && speed>0)1+(total-done-1)/speed else null
 
     fun alternatives(item:ContentItem):List<AlternativeQualityPolicy.Choice> =
-        AlternativeQualityPolicy.choices(null,ExperimentalTorrentAccess.candidates(item).filter{it.manifest=="torrent"})
+        AlternativeQualityPolicy.choices(null,ExperimentalTorrentAccess.manualCandidates(item).filter{it.manifest=="torrent"})
 }

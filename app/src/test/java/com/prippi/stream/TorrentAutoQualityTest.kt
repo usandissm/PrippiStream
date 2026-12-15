@@ -32,6 +32,18 @@ class TorrentAutoQualityTest {
         assertTrue(p.tick(220_000,true,true))
     }
 
+    @Test fun aRebuiltPlayerKeepsOtherSourcesAtTheCurrentQuality() {
+        val fourK = uhd.copy(url="fourK")
+        val first = fhd.copy(url="first")
+        val second = fhd.copy(url="second")
+        val original = TorrentAutoQuality.retain(listOf(fourK, first, second, standard), emptyList())
+        val afterRebuild = TorrentAutoQuality.retain(listOf(first, standard), original)
+        assertEquals(listOf(second, standard),
+            TorrentAutoQuality.fallback(1080, afterRebuild, listOf(standard), setOf("first")))
+        assertEquals(listOf(standard),
+            TorrentAutoQuality.fallback(1080, afterRebuild, listOf(standard), setOf("first", "second")))
+    }
+
     @Test fun ladderNeverGoesBackUpAndCanSkipUnavailableFhd() {
         assertEquals(listOf(fhd,standard),TorrentAutoQuality.lower(2160,listOf(uhd,fhd,fhd),listOf(standard)))
         assertEquals(listOf(standard),TorrentAutoQuality.lower(1080,listOf(uhd,fhd),listOf(standard)))

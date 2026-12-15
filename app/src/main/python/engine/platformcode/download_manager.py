@@ -1019,6 +1019,8 @@ class DownloadManager(object):
             locked_height = locked_download_height(item)
         else:
             locked_height = 0
+        if getattr(item, '_app_sc_standard_download', False):
+            variants = [v for v in variants if int(v.get('height') or 0) <= 720]
         variant = _pick_variant(variants, locked_height or job['target_height'])
         if not variant:
             raise RuntimeError('no playable variant')
@@ -1116,6 +1118,8 @@ class DownloadManager(object):
             a = (info.get('audios') or [])[idx]
             return a['url'], hdrs or _default_headers(a['url'])
         variants = info.get('variants') or []
+        if getattr(item, '_app_sc_standard_download', False):
+            variants = [v for v in variants if int(v.get('height') or 0) <= 720]
         v = _pick_variant(variants, locked_download_height(item) or job['target_height']) if marked else _pick_variant(variants, job['target_height'])
         if not v:
             raise RuntimeError('no variant on re-resolve')

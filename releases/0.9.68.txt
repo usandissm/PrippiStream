@@ -1,0 +1,9 @@
+• TV: navigazione con il telecomando più precisa, focus più visibile e ritorno allo stesso punto quando torni indietro da una scheda in Cerca e Sfoglia.
+• Selettore della qualità più compatto: tutte le opzioni visibili insieme e conferma immediata.
+• Immagini in evidenza mostrate per intero su TV e tablet, senza tagli.
+• Home più fluida e meno memoria utilizzata, soprattutto sulle TV e sulle stick meno potenti.
+• Qualità 4K e Full HD: non serve più spazio libero per l'intero film, vengono provate tutte le fonti disponibili prima di scendere di qualità e l'attesa si adatta alla velocità reale.
+• Nuovo pannello di caricamento con velocità, connessioni e tempo stimato di avvio.
+• Avviso chiaro quando un formato video non è supportato dal dispositivo.
+• Titoli delle puntate più ordinati in Continua a guardare, Download e nelle schede.
+• Corretto un possibile arresto dell'app all'apertura di un nuovo video.

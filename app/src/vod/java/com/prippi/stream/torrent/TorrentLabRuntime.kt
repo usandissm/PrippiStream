@@ -9,12 +9,14 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.prippi.stream.TorrentPlaybackRuntime
+import com.prippi.stream.TorrentPlaybackRuntime.Phase
+import com.prippi.stream.TorrentPlaybackRuntime.Status
 import com.prippi.stream.TorrentStreamPolicy
 import org.libtorrent4j.*
 import org.libtorrent4j.swig.settings_pack
 import java.io.File
 import java.io.IOException
-import java.io.RandomAccessFile
+
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,22 +27,23 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
     private val paused = AtomicBoolean(false)
     private val lock = Any()
     private var manager: SessionManager? = null
-    private var handle: TorrentHandle? = null
+    @Volatile private var cache: RollingTorrentCache? = null
+    private val handle: TorrentHandle? get() = cache?.handle
     private var directory: File? = null
     private var selected: Selected? = null
-    private var report: (String) -> Unit = {}
+    private var report: (Status) -> Unit = {}
     private var lastStatusAt = 0L
-    private var lastWindow = -1
+
     private var appContext: Context?=null
     private val mainHandler=android.os.Handler(android.os.Looper.getMainLooper())
-    private data class Selected(val file: File, val offset: Long, val size: Long, val pieceLength: Int)
+    private data class Selected(val offset: Long, val size: Long, val pieceLength: Int)
 
     init {
         active?.close()
         active=this
     }
 
-    override fun dataSource(context: Context, uri: String, status: (String) -> Unit): DataSource.Factory {
+    override fun dataSource(context: Context, uri: String, status: (Status) -> Unit): DataSource.Factory {
         report = status
         appContext=context.applicationContext
         return DataSource.Factory { Source(context.applicationContext, uri) }
@@ -102,7 +105,7 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
         val session = SessionManager()
         manager = session
         val params = SessionParams().apply { setSettings(settings) }
-        report("Torrent: recupero metadati…")
+        report(Status(Phase.DISCOVERY))
         session.start(params)
         live()
         val info = if (source.startsWith("magnet:?")) {
@@ -129,52 +132,34 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
         val index = (if(requested!=null)requested.takeIf { it in matched } else matched.singleOrNull())
             ?: throw IOException("Torrent multi-video: selezionare prima un file preciso")
         val size = files.fileSize(index)
-        TorrentStreamPolicy.checkCapacity(size, StatFs(dir.absolutePath).availableBytes)
-        val file = File(dir, files.filePath(index)).canonicalFile
-        require(file.toPath().startsWith(dir.canonicalFile.toPath())) { "Percorso torrent non sicuro" }
-        val priorities = Array(files.numFiles()) { if (it == index) Priority.DEFAULT else Priority.IGNORE }
-        session.download(info, dir, null, priorities, null,
-            TorrentFlags.SEQUENTIAL_DOWNLOAD.and_(TorrentFlags.PAUSED.inv()).and_(TorrentFlags.AUTO_MANAGED.inv()))
-        val until = SystemClock.elapsedRealtime() + 5_000
-        var torrent: TorrentHandle? = null
-        while (torrent?.isValid != true && SystemClock.elapsedRealtime() < until) {
-            live(); torrent = session.find(info.infoHash()); Thread.sleep(50)
-        }
-        handle = torrent?.takeIf { it.isValid } ?: throw IOException("Impossibile avviare il torrent")
-        if(paused.get()) handle!!.pause() else handle!!.resume()
-        Selected(file, files.fileOffset(index), size, info.pieceLength()).also {
+        val offset = files.fileOffset(index)
+        val windows = TorrentStreamPolicy.Windows(offset, size, info.pieceLength(), StatFs(dir.absolutePath).availableBytes)
+        cache = RollingTorrentCache(session, info, dir, files.filePath(index), windows, paused::get, ::live)
+        Selected(offset, size, info.pieceLength()).also {
             selected=it
-            report("Torrent: preparazione buffer…")
-        }
-    }
-
-    private fun prioritize(position: Long, file: Selected) {
-        val torrent=handle ?: throw IOException("Torrent chiuso")
-        val start=((file.offset+position)/file.pieceLength).toInt()
-        if (lastWindow == start) return
-        lastWindow=start
-        torrent.clearPieceDeadlines()
-        val bytes=minOf(TorrentStreamPolicy.READ_AHEAD_BYTES,file.size-position)
-        if (bytes<=0)return
-        TorrentStreamPolicy.pieces(file.offset+position,bytes,file.pieceLength).forEachIndexed { i,piece ->
-            torrent.setPieceDeadline(piece, i * 250)
+            report(Status(Phase.PREPARING))
         }
     }
 
     private fun waitPiece(piece: Int) {
+        // The timeout measures a stall, not a slow piece: it restarts whenever payload arrives.
         var started=SystemClock.elapsedRealtime()
+        var lastPayload=-1L
         while (true) {
             live()
             if(paused.get()) { Thread.sleep(100);started=SystemClock.elapsedRealtime();continue }
             val torrent=handle ?: throw IOException("Torrent chiuso")
-            if (torrent.havePiece(piece)) return
             val now=SystemClock.elapsedRealtime()
-            if(now-started>TorrentStreamPolicy.PIECE_TIMEOUT_MS) throw IOException("Torrent troppo lento: buffer non disponibile")
             if(now-lastStatusAt>1_000) {
                 lastStatusAt=now
                 val s=torrent.status()
-                report("Torrent: buffer · ${s.downloadRate()/1024} KiB/s · ${s.numPeers()} peer")
+                val payload=s.totalPayloadDownload()
+                if(payload>lastPayload) { if(lastPayload>=0)started=now; lastPayload=payload }
+                report(Status(Phase.TRANSFER, s.downloadPayloadRate(), s.numPeers(), payload,
+                    TorrentStreamPolicy.startupBytes((selected?.pieceLength ?: 0).toLong())))
             }
+            if (torrent.havePiece(piece)) return
+            if(now-started>TorrentStreamPolicy.PIECE_TIMEOUT_MS) throw IOException("Torrent troppo lento: buffer non disponibile")
             Thread.sleep(50)
         }
     }
@@ -187,7 +172,8 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private inner class Source(val context: Context,val source: String) : BaseDataSource(true) {
-        private var input: RandomAccessFile?=null
+        private var currentPiece = -1
+        private var currentFile: File? = null
         private var file: Selected?=null
         private var position=0L
         private var remaining=0L
@@ -200,33 +186,42 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
             if(position>f.size) throw IOException("Posizione oltre la fine del video")
             remaining=if(spec.length==C.LENGTH_UNSET.toLong()) f.size-position else minOf(spec.length,f.size-position)
             dataUri=spec.uri
-            if(remaining>0) {
-                prioritize(position,f)
-                waitPiece(((f.offset+position)/f.pieceLength).toInt())
-                val until=SystemClock.elapsedRealtime()+2_000
-                while(!f.file.exists() && SystemClock.elapsedRealtime()<until) {live();Thread.sleep(25)}
-                input=RandomAccessFile(f.file,"r").apply { seek(position) }
-            }
+            if(remaining>0) locate(f)
             opened=true;transferStarted(spec)
             return remaining
+        }
+        private fun locate(f: Selected): File {
+            val piece = ((f.offset+position)/f.pieceLength).toInt()
+            if(piece == currentPiece) return checkNotNull(currentFile)
+            val target = synchronized(lock) {
+                live()
+                checkNotNull(cache).ensure(piece, ::waitPiece)
+            }
+            val until=SystemClock.elapsedRealtime()+2_000
+            while(!target.exists() && SystemClock.elapsedRealtime()<until) {live();Thread.sleep(25)}
+            currentPiece = piece
+            currentFile = target
+            return target
         }
         override fun read(buffer: ByteArray,offset: Int,length: Int): Int {
             if(length==0)return 0
             if(remaining==0L)return C.RESULT_END_OF_INPUT
             live()
             val f=file ?: throw IOException("Sorgente non aperta")
-            prioritize(position,f)
+            val target=locate(f)
             val absolute=f.offset+position
-            waitPiece((absolute/f.pieceLength).toInt())
             val count=minOf(length.toLong(),remaining,f.pieceLength-absolute%f.pieceLength).toInt()
-            val read=input?.read(buffer,offset,count) ?: -1
+            val read=synchronized(lock) {
+                live()
+                checkNotNull(cache).read(target,position,buffer,offset,count)
+            }
             if(read<=0)throw IOException("Dati torrent non ancora scritti su disco")
             position+=read;remaining-=read;bytesTransferred(read)
             return read
         }
         override fun getUri(): Uri?=dataUri
         override fun close() {
-            input?.close();input=null;dataUri=null
+            currentFile=null;currentPiece=-1;dataUri=null
             if(opened){opened=false;transferEnded()}
         }
     }
@@ -244,7 +239,8 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
             synchronized(lock) {
                 runCatching { handle?.pause() }
                 runCatching { manager?.stop() }
-                manager=null;handle=null;selected=null
+                runCatching { cache?.closeInput() }
+                manager=null;cache=null;selected=null
                 directory?.let { dir ->
                     if(dir.parentFile?.name=="torrent-lab") {
                         android.util.Log.i("TorrentLab","cache_removed=${dir.deleteRecursively()}")

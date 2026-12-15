@@ -39,8 +39,9 @@ class PosterQualityTest {
     @Test fun observedEpisodesContributeToTheSeriesButNotToOtherEpisodes() {
         val episode = media("episode", 113, 2, 3)
         PosterQuality.rememberPlayback(episode, 3840, 1600, 10_000)
-        assertEquals(2160, PosterQuality.rememberedHeight(episode, 11_000))
-        assertEquals(2160, PosterQuality.rememberedHeight(media("tvshow", 113), 11_000))
+        // A decoded SC standard stream must not advertise a premium/P2P badge.
+        assertEquals(720, PosterQuality.rememberedHeight(episode, 11_000))
+        assertEquals(720, PosterQuality.rememberedHeight(media("tvshow", 113), 11_000))
         assertEquals(0, PosterQuality.rememberedHeight(media("episode", 113, 2, 4), 11_000))
         assertEquals(0, PosterQuality.rememberedHeight(media("season", 113, 1), 11_000))
         assertEquals(0, PosterQuality.rememberedHeight(media("tvshow", 114), 11_000))
@@ -59,7 +60,7 @@ class PosterQualityTest {
         val episode = media("episode", 115, 2, 1)
         assertEquals("115", SeriesBadgeIdentity.explicitId(episode))
         PosterQuality.rememberPlayback(episode, 3840, 2160, 12_000)
-        assertEquals(2160, PosterQuality.rememberedSeriesHeight("115", null, 13_000))
+        assertEquals(720, PosterQuality.rememberedSeriesHeight("115", null, 13_000))
         assertEquals(0, PosterQuality.rememberedSeriesHeight("115", 1, 13_000))
         assertEquals(0, PosterQuality.rememberedSeriesHeight("116", null, 13_000))
     }

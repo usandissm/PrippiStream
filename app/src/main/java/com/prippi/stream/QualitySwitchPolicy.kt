@@ -22,7 +22,7 @@ internal class QualitySwitchPolicy(
     }
     companion object {
         fun resolveBudgetMs()=85_000L // bootstrap may legitimately require 3x20s.
-        fun mediaBudgetMs(manifest:String)=if(manifest=="torrent")90_000L else 45_000L
+        fun mediaBudgetMs(manifest:String)=if(manifest=="torrent")30_000L else 45_000L
         fun needsFreshSource(request:PlaybackRequest,channel:String)=request.manifest!="torrent" &&
             (channel=="streamingcommunity" || request.server.startsWith("streamingcommunity") || request.bootstrapUrl.isNotBlank())
     }

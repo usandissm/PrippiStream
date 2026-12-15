@@ -74,8 +74,8 @@ android {
         applicationId = "com.prippi.stream"
         minSdk = 24
         targetSdk = 34
-        versionCode = 122
-        versionName = "0.9.67"
+        versionCode = 123
+        versionName = "0.9.68"
         buildConfigField("String", "PRIVATE_LIVE_CATALOG", "\"\"")
         buildConfigField("String", "PRIVATE_LIVE_PLAY", "\"\"")
         buildConfigField("boolean", "TORRENT_LAB", "false")
@@ -163,9 +163,7 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true // The QuickJS executable needs a real native-library path.
         resources.excludes += setOf("META-INF/*", "**/*.md", "**/*.txt")
-        // The isolated selector fixture never plays video or starts Python.
-        // Exclude native code so its UI tests do not trigger 16 KB warnings.
-        if(qualityChecks)jniLibs.excludes += "**/*.so"
+        // The isolated playback fixture also exercises the native torrent cache.
     }
 }
 

@@ -62,6 +62,37 @@ private fun JSONObject.runtimeMinutes(): Int {
     }
 }
 
+private val episodeTitleSeparators = Regex("^[\\s\\-–—:·|•.,]+")
+private val leadingEpisodeCode = Regex(
+    "^(?:S\\.?\\s*\\d{1,3}\\s*(?:E|Ep\\.?|Episodio)\\s*\\d{1,4}|S\\d{1,3}\\s*E\\d{1,4}|\\d{1,3}\\s*[x×]\\s*\\d{1,4}|(?:ep\\.?|episodio|episode)\\s*\\d{1,4})(?![\\p{L}\\d])",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Episode name without what the card already shows elsewhere: the series name
+ * and season/episode codes ("1x05", "S01E05", "Ep.05"). Returns "" when nothing
+ * meaningful is left, so callers can omit the part instead of repeating it.
+ */
+internal fun episodeNameOnly(rawTitle: String, showTitle: String): String {
+    var text = rawTitle.trim()
+    val show = showTitle.trim()
+    repeat(4) {
+        val before = text
+        if (show.isNotBlank() && text.startsWith(show, ignoreCase = true) &&
+            (text.length == show.length || !text[show.length].isLetterOrDigit())
+        ) {
+            text = text.substring(show.length)
+        }
+        text = text.replace(episodeTitleSeparators, "")
+        text = text.replaceFirst(leadingEpisodeCode, "")
+        text = text.replace(episodeTitleSeparators, "")
+        if (text == before) return@repeat
+    }
+    text = text.trim()
+    if (text.isBlank() || text.equals(show, ignoreCase = true)) return ""
+    return text
+}
+
 fun cleanKodiText(value: String?): String {
     val stripped = value.orEmpty().replace(kodiMarkup, "").trim()
     return runCatching {
@@ -142,16 +173,29 @@ data class ContentItem(
     val continueWatchingSubtitle: String
         get() {
             if (!isEpisode) return ""
-            val episodeLabel = buildString {
-                if (season > 0) append("S").append(season.toString().padStart(2, '0'))
-                if (episode > 0) append("E").append(episode.toString().padStart(2, '0'))
-            }
-            val episodeTitle = title.takeUnless {
-                it.equals(continueWatchingTitle, ignoreCase = true) ||
-                    Regex("^(?:S\\d+E\\d+|episodio\\s+\\d+)$", RegexOption.IGNORE_CASE).matches(it.trim())
-            }.orEmpty()
+            val episodeLabel = episodeCode
+            val episodeTitle = episodeNameOnly(title, continueWatchingTitle)
             return listOf(episodeLabel, episodeTitle).filter(String::isNotBlank).joinToString(" · ")
         }
+
+    private val episodeCode: String
+        get() = buildString {
+            if (season > 0) append("S").append(season.toString().padStart(2, '0'))
+            if (episode > 0) append("E").append(episode.toString().padStart(2, '0'))
+        }
+
+    /** Detail-page heading: "S02E07 · Episode name", or "S08E05 · Series" when the episode has no name. */
+    val episodeHeading: String
+        get() {
+            if (!isEpisode) return title
+            val code = episodeCode
+            val name = episodeNameOnly(title, continueWatchingTitle).ifBlank { continueWatchingTitle }
+            return listOf(code, name).filter(String::isNotBlank).joinToString(" · ").ifBlank { title }
+        }
+
+    /** Series name for the detail metadata line, only when the heading does not already show it. */
+    val episodeSeriesLabel: String
+        get() = if (isEpisode && episodeNameOnly(title, continueWatchingTitle).isNotBlank()) continueWatchingTitle else ""
 
     val opensEpisodes: Boolean
         get() = action in setOf("episodios", "epmenu", "epMenu", "seasons", "get_seasons")
@@ -367,6 +411,7 @@ data class PlaybackRequest(
     val scFreeFallbackJson: String = "",
     val liveSourceIndex: Int = 0,
     val videoCodec: String = "unknown",
+    val requiresMain10: Boolean = false,
     val dynamicRange: String = "unknown",
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -388,6 +433,7 @@ data class PlaybackRequest(
         put("fallback_enabled", fallbackEnabled)
         put("live_timeshift_enabled", liveTimeshiftEnabled)
         put("video_codec",videoCodec)
+        put("requires_main10",requiresMain10)
         put("dynamic_range",dynamicRange)
         if (scFreeFallbackJson.isNotBlank()) put("sc_free_fallback_json", scFreeFallbackJson)
         if (liveSourceIndex > 0) put("live_source_index", liveSourceIndex)
@@ -416,6 +462,7 @@ data class PlaybackRequest(
             liveTimeshiftEnabled = json.optBoolean("live_timeshift_enabled", false),
             scFreeFallbackJson = json.optString("sc_free_fallback_json"),
             liveSourceIndex = json.optInt("live_source_index").coerceIn(0, 4),
+            requiresMain10 = json.optBoolean("requires_main10",false),
             videoCodec = json.optString("video_codec","unknown").takeIf{it in setOf("avc","hevc","av1")} ?: "unknown",
             dynamicRange = json.optString("dynamic_range","unknown").takeIf{it in setOf("sdr","hdr","hdr10","hdr10plus","dolby_vision")} ?: "unknown",
         )

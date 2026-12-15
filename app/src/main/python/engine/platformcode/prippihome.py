@@ -6451,8 +6451,15 @@ def _get_data(url):
     if _shutdown_event.is_set():
         return {}
     try:
-        resp = httptools.downloadpage(url, ignore_response_code=True)
-        raw_html = resp.data if resp else ''
+        from channels import streamingcommunity as sc
+        sc_url = bool(sc._catalog_origin(url))
+        if sc_url:
+            raw_html = sc.catalog_page(url)
+            if not raw_html:
+                return {}
+        else:
+            resp = httptools.downloadpage(url, ignore_response_code=True)
+            raw_html = resp.data if resp else ''
         if not raw_html:
             logger.info('[PrippiHome] empty response, trying proxytranslate CF bypass for %s' % url)
             try:
@@ -7583,7 +7590,7 @@ def _fetch_main_rows(progress_cb=None):
         logger.error('[PrippiHome] main rows import/init: %s' % str(exc))
 
     logger.info('[PrippiHome] main rows: %d' % len(rows))
-    return rows, host, homepage_data
+    return rows, (sc.host if rows else host), homepage_data
 
 
 def _fetch_archive_rows(host, homepage_data, existing_count,

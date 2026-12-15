@@ -23,6 +23,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,6 +89,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,6 +118,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -134,6 +143,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import coil.compose.SubcomposeAsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -273,11 +283,13 @@ open class MainActivity : ComponentActivity() {
         mainUiInitialized = true
         setContent {
             PrippiTheme(deviceProfile) {
-                PrippiApp(
-                    model,
-                    deviceProfile = deviceProfile,
-                    focusRecoveryNonce = focusRecoveryNonce,
-                )
+                // One lifecycle observer shared across all visible rows and posters.
+                val phase by lifecycle.currentStateAsState()
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalBadgesActive provides phase.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ) {
+                    PrippiApp(model, deviceProfile = deviceProfile, focusRecoveryNonce = focusRecoveryNonce)
+                }
             }
             SideEffect { markStartupContentComposed() }
         }
@@ -539,8 +551,9 @@ private fun shareDiagnosticReport(context: Context, note: String = "") {
 
 private typealias PlaybackStarter = (ContentItem, List<PlaybackRequest>, Long) -> Unit
 
-private val TvFocusBorder = Color(0xFFFFD54F)
-private val TvFocusBackground = Color(0xFF075A9C)
+private val TvFocusBorder = Color(0xFFF4FAFF)
+private val TvFocusBackground = Color(0xFF09569B)
+private val TvFocusInk = Color(0xFF081522)
 
 @Composable
 private fun Modifier.tvFocusableFrame(
@@ -555,10 +568,9 @@ private fun Modifier.tvFocusableFrame(
             focused = it.isFocused
             if (it.isFocused) onFocused()
         }
-        .scale(if (focused) 1.09f else 1f)
         .zIndex(if (focused) 1f else 0f)
         .border(
-            width = if (focused) 4.dp else 0.dp,
+            width = if (focused) 2.dp else 0.dp,
             color = if (focused) TvFocusBorder else Color.Transparent,
             shape = shape,
         )
@@ -675,26 +687,38 @@ private fun PrippiApp(
     }
     val playOffline: PlaybackStarter = { item, requests, startMs -> startPlayer(item, requests, startMs) }
     val download: (ContentItem, PlaybackRequest) -> Unit = { item, request ->
-        val alternatives=OfflineVodPolicy.alternatives(item)
+        val alternatives=AlternativeQualityPolicy.sourceRows(OfflineVodPolicy.alternatives(item))
         val standardHeight=AlternativeQualityPolicy.standardHeight(request)
         val ordinary=if(request.manifest=="torrent")emptyList() else buildList {
-            add("Migliore disponibile" to 0)
-            if(AlternativeQualityPolicy.standardHeight(request)>=2160)add("4K · 2160p" to 2160)
-            add("Full HD · 1080p" to 1080);add("HD · 720p" to 720);add("SD · 480p" to 480)
+            if(item.channel=="streamingcommunity") {
+                if(standardHeight>480)add("Standard · HD 720p" to 720)
+                if(standardHeight in 1..480 || request.manifest=="hls")add("SD · 480p" to 480)
+                if(isEmpty())add("Standard" to 720)
+            } else {
+                if(standardHeight==0)add("Migliore disponibile" to 0)
+                if(standardHeight>=2160)add("4K · 2160p" to 2160)
+                if(standardHeight==0 || standardHeight>=1080)add("Full HD · 1080p" to 1080)
+                if(standardHeight==0 || standardHeight>=720)add("HD · 720p" to 720)
+                add("SD · 480p" to 480)
+            }
         }.filterNot{(_,height)-> height>standardHeight && alternatives.any{it.height==height && it.range in setOf("sdr","unknown")}}
-        val available=AlternativeQualityPolicy.unified(alternatives,emptyList()).filter{choice->ordinary.none{it.second==choice.height &&
+        val available=alternatives.filter{choice->ordinary.none{it.second==choice.height &&
             choice.height<=standardHeight && choice.range in setOf("sdr","unknown")}}
-        val labels=(ordinary.map{it.first}+available.map{choice->
-            choice.title+(if(choice.range in setOf("sdr","unknown"))"" else " · "+choice.rangeLabel)
-        }).toTypedArray()
+        val order=AlternativeQualityPolicy.qualityOrder(ordinary.map{it.second}+available.map{it.height})
+        val allLabels=ordinary.map{it.first}+available.mapIndexed{index,choice->
+            choice.title+" · P2P "+(available.take(index).count{it.height==choice.height}+1)+" · "+choice.rangeLabel
+        }
+        val labels=order.map{allLabels[it]}.toTypedArray()
         var selectedIndex = 0
         val selector=android.app.AlertDialog.Builder(context)
             .setTitle("Qualità download — ${item.title}")
-            .setSingleChoiceItems(labels, selectedIndex) { _, index ->
+            .setSingleChoiceItems(labels, selectedIndex) { dialog, index ->
                 selectedIndex = index
+                if (isTelevision) (dialog as android.app.AlertDialog).getButton(android.app.AlertDialog.BUTTON_POSITIVE).requestFocusFromTouch()
             }
             .setPositiveButton("Scarica") { _, _ ->
-                val alternate=available.getOrNull(selectedIndex-ordinary.size)?.sources?.firstOrNull()
+                val choiceIndex=order[selectedIndex]
+                val alternate=available.getOrNull(choiceIndex-ordinary.size)?.sources?.firstOrNull()
                 if(alternate!=null){
                     model.enqueueOfflineVod(item,alternate){
                         DownloadForegroundService.start(context)
@@ -709,7 +733,10 @@ private fun PrippiApp(
                 ).show()
                 runCatching {
                     val storedKey = DownloadPreparationStore.put(context, JSONObject().apply {
-                        put("item", item.toJson().apply { put("channel", item.channel) }.toString())
+                        put("item", item.toJson().apply {
+                            put("channel", item.channel)
+                            if(item.channel=="streamingcommunity")put("_app_sc_standard_download",true)
+                        }.toString())
                         put("candidates", JSONArray().apply {
                             put(request.toJson())
                             if (request.scFreeFallbackJson.isNotBlank()) put(request.copy(
@@ -723,7 +750,7 @@ private fun PrippiApp(
                     putExtra("bootstrap_url", request.bootstrapUrl)
                     putExtra("manifest", request.manifest)
                     putExtra("headers", request.headersJson)
-                    putExtra("download_target_height", ordinary[selectedIndex].second)
+                    putExtra("download_target_height", ordinary[choiceIndex].second)
                     })
                 }.onFailure {
                     AppDiagnostics.event("download_preparation_launch_failed", it)
@@ -755,10 +782,10 @@ private fun PrippiApp(
             playOffline = playOffline,
             download = download,
             focusRecoveryNonce = focusRecoveryNonce,
-            homeFocusedRow = tvHomeFocusedRow,
-            homeFocusedItem = tvHomeFocusedItem,
-            liveFocusedRow = tvLiveFocusedRow,
-            liveFocusedItem = tvLiveFocusedItem,
+            homeFocusedRow = remember(state.page, focusRecoveryNonce) { tvHomeFocusedRow },
+            homeFocusedItem = remember(state.page, focusRecoveryNonce) { tvHomeFocusedItem },
+            liveFocusedRow = remember(state.page, focusRecoveryNonce) { tvLiveFocusedRow },
+            liveFocusedItem = remember(state.page, focusRecoveryNonce) { tvLiveFocusedItem },
             onHomeFocus = { rowId, itemKey ->
                 tvHomeFocusedRow = rowId
                 tvHomeFocusedItem = itemKey
@@ -1017,13 +1044,17 @@ private fun TelevisionApp(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = searchOpen && state.page == AppPage.HOME) {
+    val firstHistory = remember { FocusRequester() }
+    LaunchedEffect(state.page) {
+        if (state.page == AppPage.SEARCH) searchOpen = false
+    }
+    BackHandler(enabled = searchOpen && state.page != AppPage.SEARCH) {
         searchOpen = false
     }
     val selectedRoot = when (state.page) {
-        AppPage.BROWSE -> state.browseRootPage
+        AppPage.BROWSE -> AppPage.BROWSE
         AppPage.DETAIL -> state.returnPage
-        AppPage.SEARCH -> AppPage.HOME
+        AppPage.SEARCH -> AppPage.SEARCH
         else -> state.page
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides Color.White) {
@@ -1031,7 +1062,7 @@ private fun TelevisionApp(
             Modifier.fillMaxSize().background(Color(0xFF060A0F)),
         ) {
             TelevisionRail(
-            selected = selectedRoot,
+            selected = if (searchOpen) AppPage.SEARCH else selectedRoot,
             searchSelected = searchOpen ||
                 state.page == AppPage.SEARCH ||
                 (state.page == AppPage.DETAIL && state.returnPage == AppPage.SEARCH),
@@ -1064,6 +1095,7 @@ private fun TelevisionApp(
                             model::search,
                             requestInitialFocus = searchOpen,
                             television = true,
+                            historyFocus = firstHistory.takeIf { state.page != AppPage.SEARCH && state.searchHistory.isNotEmpty() },
                         )
                     }
                 }
@@ -1076,6 +1108,7 @@ private fun TelevisionApp(
                 state.error?.let { ErrorState(it, model::loadHome) }
                 if (searchOpen && state.page != AppPage.SEARCH) {
                     TelevisionSearchLanding(
+                        firstHistory = firstHistory,
                         values = state.searchHistory,
                         onSelect = model::searchFromHistory,
                         onClear = model::clearSearchHistory,
@@ -1096,7 +1129,7 @@ private fun TelevisionApp(
                     )
                     AppPage.SEARCH -> TelevisionSearchResults(
                         items = state.results,
-                        query = state.query,
+                        query = state.resultsQuery,
                         filter = state.searchFilter,
                         loading = state.loading,
                         onFilter = model::selectSearchFilter,
@@ -1228,12 +1261,13 @@ private fun TelevisionBrandHeader(
             contentDescription = "PrippiStream",
             contentScale = ContentScale.Fit,
             modifier = Modifier
-                .width((168f * dimensions.uiScale).dp)
-                .height((35f * dimensions.uiScale).dp),
+                .width((104f * dimensions.uiScale).dp)
+                .height((23f * dimensions.uiScale).dp),
         )
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TelevisionRail(
     selected: AppPage,
@@ -1256,7 +1290,18 @@ private fun TelevisionRail(
     val scale = minOf(dimensions.uiScale, maxHeight.value / 600f)
     Column(
         Modifier.fillMaxSize()
-            .focusGroup()
+            .focusProperties {
+                enter = {
+                    when (selected) {
+                        AppPage.SEARCH -> searchFocus
+                        AppPage.BROWSE, AppPage.CHANNELS -> browseFocus
+                        AppPage.LIVE -> liveFocus
+                        AppPage.DOWNLOADS -> downloadsFocus
+                        AppPage.SETTINGS -> settingsFocus
+                        else -> homeFocus
+                    }
+                }
+            }.focusGroup()
             .background(Color(0xF20B1119))
             .padding(vertical = (12f * scale).dp, horizontal = (12f * scale).dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1280,7 +1325,7 @@ private fun TelevisionRail(
         Spacer(Modifier.height((4f * scale).dp))
         TelevisionRailButton(Icons.Default.Home, "Home", selected == AppPage.HOME, onHome, Modifier.focusRequester(homeFocus).focusProperties { down = searchFocus }, scale = scale)
         TelevisionRailButton(Icons.Default.Search, "Cerca", searchSelected, onSearch, Modifier.focusRequester(searchFocus).focusProperties { up = homeFocus; down = browseFocus }, scale = scale)
-        TelevisionRailButton(Icons.Default.List, "Sfoglia", selected == AppPage.CHANNELS, onBrowse, Modifier.focusRequester(browseFocus).focusProperties { up = searchFocus; down = liveFocus }, scale = scale)
+        TelevisionRailButton(Icons.Default.List, "Sfoglia", selected == AppPage.CHANNELS || selected == AppPage.BROWSE, onBrowse, Modifier.focusRequester(browseFocus).focusProperties { up = searchFocus; down = liveFocus }, scale = scale)
         TelevisionRailButton(Icons.Default.LiveTv, "Live", selected == AppPage.LIVE, onLive, Modifier.focusRequester(liveFocus).focusProperties { up = browseFocus; down = downloadsFocus }, scale = scale)
         TelevisionRailButton(
             Icons.Default.Download,
@@ -1317,6 +1362,7 @@ private fun TelevisionRailButton(
     var focused by remember { mutableStateOf(false) }
     Column(
         modifier.width((80f * scale).dp)
+            .semantics { this.selected = selected; role = androidx.compose.ui.semantics.Role.Tab }
             .onFocusChanged { focused = it.isFocused }
             .border(
                 if (focused) (4f * scale).dp else 0.dp,
@@ -1325,7 +1371,7 @@ private fun TelevisionRailButton(
             )
             .background(
                 when {
-                    focused -> TvFocusBackground
+                    focused -> TvFocusBorder
                     selected -> Color(0xFF183B58)
                     else -> Color.Transparent
                 },
@@ -1339,7 +1385,8 @@ private fun TelevisionRailButton(
     ) {
         Icon(
             icon,
-            contentDescription = label,
+            contentDescription = if (showLabel) null else label,
+            tint = if (focused) TvFocusInk else Color.White,
             modifier = Modifier.size((27f * scale).dp),
         )
         if (showLabel) {
@@ -1348,6 +1395,7 @@ private fun TelevisionRailButton(
             val labelScale = scale / LocalPrippiDimensions.current.uiScale
             Text(
                 label,
+                color = if (focused) TvFocusInk else Color.White,
                 style = labelStyle.copy(
                     fontSize = labelStyle.fontSize * labelScale,
                     lineHeight = labelStyle.lineHeight * labelScale,
@@ -1379,23 +1427,7 @@ private fun TelevisionHome(
         return
     }
     val initialHero = rows.firstNotNullOfOrNull { it.items.firstOrNull() }
-    var hero by remember { mutableStateOf<ContentItem?>(initialHero) }
-    var pendingHero by remember { mutableStateOf<ContentItem?>(initialHero) }
-    LaunchedEffect(rows) {
-        val currentKey = hero?.stableKey
-        hero = rows.asSequence()
-            .flatMap { it.items.asSequence() }
-            .firstOrNull { it.stableKey == currentKey }
-            ?: initialHero
-        if (pendingHero == null) pendingHero = hero
-    }
-    LaunchedEffect(pendingHero?.stableKey) {
-        val candidate = pendingHero ?: return@LaunchedEffect
-        if (dimensions.heroDebounceMillis > 0) {
-            delay(dimensions.heroDebounceMillis)
-        }
-        hero = candidate
-    }
+    val pendingHero = remember { mutableStateOf(initialHero) }
     // Home entry always starts at CW, or the first non-empty row.
     val (restoreRowId, restoreItemKey) = remember(focusRecoveryNonce) { focusedRowId to focusedItemKey }
     val restoredRow = remember(rows, restoreRowId, restoreItemKey) {
@@ -1407,11 +1439,16 @@ private fun TelevisionHome(
         if (restoredRow >= 0) rows[targetRow].items.indexOfFirst { it.stableKey == restoreItemKey }.coerceAtLeast(0) else 0
     }
     val rowIds = remember(rows) { rows.map { it.id } }
-    val rowFocus = remember(rowIds) { rows.map { FocusRequester() } }
-    val rowScroll = remember(rowIds) { rows.map {
-        val saved = homeScrollPositions["home-tv-row:" + it.id]
-        androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+    // A progressive refresh can insert rows. Keep existing scroll owners and requesters.
+    val rowOwners = remember { mutableMapOf<String, Pair<FocusRequester, androidx.compose.foundation.lazy.LazyListState>>() }
+    val owners = remember(rowIds) { rowIds.map { id ->
+        rowOwners.getOrPut(id) {
+            val saved = homeScrollPositions["home-tv-row:$id"]
+            FocusRequester() to androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+        }
     } }
+    val rowFocus = remember(owners) { owners.map { it.first } }
+    val rowScroll = remember(owners) { owners.map { it.second } }
     val firstFocus = remember(focusRecoveryNonce) { FocusRequester() }
     val homeListState = rememberPageScrollState("home-tv")
     DisposableEffect(rowIds, rowScroll) {
@@ -1420,13 +1457,41 @@ private fun TelevisionHome(
         } }
     }
     val homeScrollScope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = LocalDensity.current
+    val preload = remember { mutableStateOf(-1 to 1) }
+    LaunchedEffect(rows, dimensions, density) {
+        val app = context.applicationContext as? PrippiApplication ?: return@LaunchedEffect
+        val low = app.profile.isLowPower
+        val w = with(density) { (dimensions.mediaCardWidth - (14f * dimensions.uiScale).dp).roundToPx() }
+        val h = with(density) { dimensions.mediaCardImageHeight.roundToPx() }
+        snapshotFlow { preload.value }.collectLatest { (index, step) ->
+            if (index < 0) return@collectLatest
+            // Wait for the remote to settle. Visible lazy rows already request their own artwork.
+            delay(if (low) 850 else 520)
+            val visible = homeListState.layoutInfo.visibleItemsInfo
+            val edge = if (step > 0) visible.lastOrNull() else visible.firstOrNull()
+            val next = adjacentRow(rows, edge?.index ?: index, step) ?: return@collectLatest
+            val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val memory = android.app.ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(memory)
+            if (memory.lowMemory || memory.availMem <= memory.threshold * 2) return@collectLatest
+            val network = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            if (runCatching { network.isActiveNetworkMetered }.getOrDefault(true)) return@collectLatest
+            for (item in rows[next].items.take(if (low) 2 else 4)) {
+                val lifecycle = (context as? androidx.activity.ComponentActivity)?.lifecycle ?: break
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) break
+                val url = item.backdropUrl.ifBlank { item.posterUrl }
+                if (!url.startsWith("https://") && !url.startsWith("http://")) continue
+                context.imageLoader.execute(artworkRequest(context, url).size(w, h)
+                    .scale(coil.size.Scale.FILL).precision(coil.size.Precision.INEXACT).build())
+            }
+        }
+    }
     var scrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val rowTopMarginPx = with(LocalDensity.current) {
-        (18f * dimensions.uiScale).dp.roundToPx()
-    }
-    var lastFocusedRowIndex by remember(focusRecoveryNonce) {
-        mutableIntStateOf(targetRow)
-    }
+    // Reserve the safe top inset with list padding, not a negative item offset.
+    var focusedRow by remember(focusRecoveryNonce) { mutableStateOf(rows[targetRow].id) }
+    DisposableEffect(rowIds) { onDispose { scrollJob?.cancel() } }
     LaunchedEffect(rows.isNotEmpty(), focusRecoveryNonce) {
         if (rows.any { it.items.isNotEmpty() }) {
             // Restore the existing viewport. Scroll only if the saved card is
@@ -1447,27 +1512,26 @@ private fun TelevisionHome(
     Column(Modifier.fillMaxSize()) {
         // The hero is deliberately outside the vertical lazy list: it remains
         // visible and cannot be recycled together with focusable row nodes.
-        hero?.let {
-            TelevisionHero(
-                item = it,
-                onPlay = { onPlay(it) },
-                onDetails = { onClick(it) },
-            )
-        }
+        HomeHeroSlot(rows, pendingHero, onPlay, onClick)
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f).onPreviewKeyEvent { event ->
                 val key = event.nativeKeyEvent.keyCode
                 val vertical = key == android.view.KeyEvent.KEYCODE_DPAD_UP || key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                 if (!vertical) false else {
                     val step = if (key == android.view.KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
-                    var next = lastFocusedRowIndex + step
-                    while (next in rows.indices && rows[next].items.isEmpty()) next += step
-                    if (next !in rows.indices) false else {
+                    val current = rowIds.indexOf(focusedRow).takeIf { it >= 0 } ?: targetRow
+                    val next = adjacentRow(rows, current, step)
+                    if (next == null) false else {
                         if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && scrollJob?.isActive == true)
+                                return@onPreviewKeyEvent true
                             scrollJob?.cancel()
                             scrollJob = homeScrollScope.launch {
                                 homeListState.scrollToItem(next)
-                                rowScroll[next].scrollToItem(0)
+                                val horizontal = rowScroll[next]
+                                if (horizontal.firstVisibleItemIndex != 0 || horizontal.firstVisibleItemScrollOffset != 0) {
+                                    horizontal.scrollToItem(0)
+                                }
                                 withFrameNanos { }
                                 runCatching { rowFocus[next].requestFocus() }
                             }
@@ -1478,7 +1542,7 @@ private fun TelevisionHome(
             }.focusGroup(),
             state = homeListState,
             contentPadding = PaddingValues(
-                top = (10f * dimensions.uiScale).dp,
+                top = (20f * dimensions.uiScale).dp,
                 bottom = (76f * dimensions.uiScale).dp,
             ),
             verticalArrangement = Arrangement.spacedBy(
@@ -1508,7 +1572,7 @@ private fun TelevisionHome(
                         )
                         LazyRow(
                             state = rowScroll[rowIndex],
-                            modifier = Modifier.focusGroup(),
+                            modifier = Modifier.padding(end = (16f * dimensions.uiScale).dp).focusGroup(),
                             contentPadding = PaddingValues(
                                 horizontal = dimensions.screenHorizontalPadding,
                                 vertical = (14f * dimensions.uiScale).dp,
@@ -1534,18 +1598,11 @@ private fun TelevisionHome(
                                     }
                                     else if (itemIndex == 0) Modifier.focusRequester(rowFocus[rowIndex]) else Modifier,
                                     onFocused = {
-                                        pendingHero = item
+                                        pendingHero.value = item
                                         onFocused(row.id, item.stableKey)
-                                        if (rowIndex != lastFocusedRowIndex) {
-                                            lastFocusedRowIndex = rowIndex
-                                            scrollJob?.cancel()
-                                            scrollJob = homeScrollScope.launch {
-                                                delay(35)
-                                                homeListState.animateScrollToItem(
-                                                    rowIndex,
-                                                    scrollOffset = -rowTopMarginPx,
-                                                )
-                                            }
+                                        if (focusedRow != row.id) {
+                                            preload.value = rowIndex to if (rowIndex > rowIds.indexOf(focusedRow)) 1 else -1
+                                            focusedRow = row.id
                                         }
                                     },
                                     onClick = { onClick(item) },
@@ -1557,6 +1614,25 @@ private fun TelevisionHome(
             }
         }
     }
+}
+
+@Composable
+private fun HomeHeroSlot(
+    rows: List<HomeRow>,
+    pending: androidx.compose.runtime.State<ContentItem?>,
+    onPlay: (ContentItem) -> Unit,
+    onClick: (ContentItem) -> Unit,
+) {
+    val ms = LocalPrippiDimensions.current.heroDebounceMillis
+    var hero by remember { mutableStateOf(pending.value) }
+    LaunchedEffect(rows, ms) {
+        snapshotFlow { pending.value }.collectLatest { candidate ->
+            if (candidate?.stableKey != hero?.stableKey) delay(ms)
+            val all = rows.asSequence().flatMap { it.items.asSequence() }
+            hero = all.firstOrNull { it.stableKey == candidate?.stableKey } ?: all.firstOrNull()
+        }
+    }
+    hero?.let { TelevisionHero(it, { onPlay(it) }, { onClick(it) }) }
 }
 
 @Composable
@@ -1575,21 +1651,14 @@ private fun TelevisionHero(
             model = item.backdropUrl.ifBlank { item.posterUrl },
             fallbackModel = item.posterUrl,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                .fillMaxWidth(.55f).padding(end = (156f * scale).dp),
         )
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.horizontalGradient(
-                    listOf(
-                        Color(0xFF060A0F),
-                        Color(0xE6060A0F),
-                        Color(0x45060A0F),
-                        Color(0xB0060A0F),
-                    ),
-                ),
-            ),
-        )
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+            0f to Color(0xFF060A0F), .48f to Color(0xFF060A0F),
+            .57f to Color.Transparent, .78f to Color.Transparent, .84f to Color(0xFF0A1017)
+        )))
         Column(
             Modifier.align(Alignment.CenterStart).width((560f * scale).dp)
                 .padding(
@@ -1599,9 +1668,10 @@ private fun TelevisionHero(
                 ),
             verticalArrangement = Arrangement.spacedBy((7f * scale).dp),
         ) {
+            val heroTitle = if (item.isEpisode) item.continueWatchingTitle else item.title
             Text(
-                item.title,
-                style = if (item.title.length > 24) {
+                heroTitle,
+                style = if (heroTitle.length > 24) {
                     MaterialTheme.typography.headlineMedium
                 } else {
                     MaterialTheme.typography.headlineLarge
@@ -1611,6 +1681,7 @@ private fun TelevisionHero(
                 overflow = TextOverflow.Ellipsis,
             )
             val meta = listOfNotNull(
+                item.continueWatchingSubtitle.takeIf { it.isNotBlank() },
                 item.year.takeIf { it > 0 }?.toString(),
                 item.certification.takeIf { it.isNotBlank() },
                 item.runtimeMinutes.takeIf { it > 0 }?.let(::formatRuntimeMinutes),
@@ -1636,27 +1707,9 @@ private fun TelevisionHero(
             )
             Row(horizontalArrangement = Arrangement.spacedBy((10f * scale).dp)) {
                 if (!item.isSeries) {
-                    Button(
-                        onClick = onPlay,
-                        modifier = Modifier
-                            .tvFocusableFrame(true, RoundedCornerShape((24f * scale).dp))
-                            .height((48f * scale).dp),
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width((7f * scale).dp))
-                        Text("Riproduci")
-                    }
+                    TelevisionDetailActionButton("Riproduci", Icons.Default.PlayArrow, primary = true, onClick = onPlay)
                 }
-                Button(
-                    onClick = onDetails,
-                    modifier = Modifier
-                        .tvFocusableFrame(true, RoundedCornerShape((24f * scale).dp))
-                        .height((48f * scale).dp),
-                ) {
-                    Icon(Icons.Default.Info, contentDescription = null)
-                    Spacer(Modifier.width((7f * scale).dp))
-                    Text("Dettagli")
-                }
+                TelevisionDetailActionButton("Dettagli", Icons.Default.Info, onClick = onDetails)
             }
         }
     }
@@ -1679,21 +1732,20 @@ private fun TelevisionMediaCard(
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .scale(if (focused) dimensions.focusScale else 1f)
+            .clickable(onClick = onClick)
+            .padding(horizontal = (7f * scale).dp)
+            .then(if (focused) Modifier.scale(dimensions.focusScale) else Modifier)
             .zIndex(if (focused) 2f else 0f)
-            .border(
-                if (focused) (4f * scale).dp else 0.dp,
-                if (focused) TvFocusBorder else Color.Transparent,
-                RoundedCornerShape((12f * scale).dp),
-            )
-            .background(Color(0xFF111B25), RoundedCornerShape((12f * scale).dp))
-            .clickable(onClick = onClick),
+            .then(if (focused) Modifier.border(
+                (4f * scale).dp, TvFocusBorder, RoundedCornerShape((12f * scale).dp)
+            ) else Modifier)
+            .background(Color(0xFF111B25), RoundedCornerShape((12f * scale).dp)),
     ) {
         Box {
             AppImage(
                 model = item.backdropUrl.ifBlank { item.posterUrl },
                 fallbackModel = item.posterUrl,
-                contentDescription = item.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(dimensions.mediaCardImageHeight)
                     .clip(
@@ -1729,9 +1781,7 @@ private fun TelevisionMediaCard(
                 item.continueWatchingSubtitle
             } else listOfNotNull(
                 item.year.takeIf { it > 0 }?.toString(),
-                item.mediaType.takeIf { it.isNotBlank() }?.replaceFirstChar {
-                    it.uppercase()
-                },
+                item.mediaType.takeIf { it.isNotBlank() }?.let(::displayMediaType),
                 item.runtimeMinutes.takeIf { it > 0 }?.let(::formatRuntimeMinutes),
                 item.rating.takeIf { it > 0 }?.let {
                     "★ ${String.format(Locale.US, "%.1f", it)}"
@@ -1814,12 +1864,18 @@ private fun TelevisionLive(
     }
     val rowStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
     val restore = remember(focusRecoveryNonce) { FocusRequester() }
-    val liveListState = rememberLazyListState()
+    val liveListState = rememberPageScrollState("tv-live")
+    val firstInRow = remember(rows.map { it.id }) { rows.map { FocusRequester() } }
+    val navScope = rememberCoroutineScope()
+    var liveMove by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    DisposableEffect(rows) { onDispose { liveMove?.cancel() } }
     LaunchedEffect(focusRecoveryNonce, rows.any { it.id == restoreRowId }) {
-        if (restoreItemKey.isNotBlank() && rows[targetRow].id == restoreRowId) {
-            val horizontal = rowStates.getOrPut(restoreRowId) { androidx.compose.foundation.lazy.LazyListState() }
-            liveListState.scrollToItem(targetRow + 1)
-            horizontal.scrollToItem(targetItem)
+        if (rows[targetRow].items.isNotEmpty()) {
+            val horizontal = rowStates.getOrPut(rows[targetRow].id) { androidx.compose.foundation.lazy.LazyListState() }
+            withFrameNanos { }
+            if (liveListState.layoutInfo.visibleItemsInfo.none { it.index == targetRow + 1 }) liveListState.scrollToItem(targetRow + 1)
+            withFrameNanos { }
+            if (horizontal.layoutInfo.visibleItemsInfo.none { it.index == targetItem }) horizontal.scrollToItem(targetItem)
             withFrameNanos { }
             runCatching { restore.requestFocus() }
         }
@@ -1877,7 +1933,29 @@ private fun TelevisionLive(
                 )
                 LazyRow(
                     state = rowStates.getOrPut(row.id) { androidx.compose.foundation.lazy.LazyListState() },
-                    modifier = Modifier.focusGroup(),
+                    modifier = Modifier.padding(end = (16f * scale).dp).onPreviewKeyEvent { key ->
+                        val step = when (key.nativeKeyEvent.keyCode) {
+                            android.view.KeyEvent.KEYCODE_DPAD_UP -> -1
+                            android.view.KeyEvent.KEYCODE_DPAD_DOWN -> 1
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        val next = adjacentRow(rows, rowIndex, step) ?: return@onPreviewKeyEvent false
+                        if (key.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN) {
+                            liveMove?.cancel()
+                            liveMove = navScope.launch {
+                                val horizontal = rowStates.getOrPut(rows[next].id) { androidx.compose.foundation.lazy.LazyListState() }
+                                val info = liveListState.layoutInfo
+                                val visible = info.visibleItemsInfo.firstOrNull { it.index == next + 1 }
+                                if (visible == null || visible.offset < 0 || visible.offset + visible.size > info.viewportEndOffset) {
+                                    liveListState.scrollToItem(if (next == 0) 0 else next + 1)
+                                }
+                                horizontal.scrollToItem(0)
+                                withFrameNanos { }
+                                runCatching { firstInRow[next].requestFocus() }
+                            }
+                        }
+                        true
+                    }.focusGroup(),
                     contentPadding = PaddingValues(
                         horizontal = dimensions.screenHorizontalPadding,
                         vertical = (8f * scale).dp,
@@ -1891,9 +1969,9 @@ private fun TelevisionLive(
                     ) { itemIndex, item ->
                         TelevisionLiveCard(
                             item = item,
-                            modifier = if (
-                                rowIndex == targetRow && itemIndex == targetItem
-                            ) Modifier.focusRequester(restore) else Modifier,
+                            modifier = Modifier
+                                .then(if (itemIndex == 0) Modifier.focusRequester(firstInRow[rowIndex]) else Modifier)
+                                .then(if (rowIndex == targetRow && itemIndex == targetItem) Modifier.focusRequester(restore) else Modifier),
                             onFocused = {
                                 highlighted = item
                                 onFocused(row.id, item.stableKey)
@@ -1958,22 +2036,21 @@ private fun TelevisionLiveCard(
                 focused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .scale(if (focused) dimensions.focusScale else 1f)
+            .clickable(onClick = onClick)
+            .padding(horizontal = (7f * scale).dp)
+            .then(if (focused) Modifier.scale(dimensions.focusScale) else Modifier)
             .zIndex(if (focused) 2f else 0f)
-            .border(
-                if (focused) (4f * scale).dp else 0.dp,
-                if (focused) TvFocusBorder else Color.Transparent,
-                RoundedCornerShape((12f * scale).dp),
-            )
-            .background(Color(0xFF111B25), RoundedCornerShape((12f * scale).dp))
-            .clickable(onClick = onClick),
+            .then(if (focused) Modifier.border(
+                (4f * scale).dp, TvFocusBorder, RoundedCornerShape((12f * scale).dp)
+            ) else Modifier)
+            .background(Color(0xFF111B25), RoundedCornerShape((12f * scale).dp)),
     ) {
         if (item.isEvent) EventArtwork(
             item, Modifier.fillMaxWidth().height((112f * scale).dp),
         ) else AppImage(
             model = item.posterUrl,
             fallbackModel = item.backdropUrl.takeIf { it.isNotBlank() },
-            contentDescription = item.title,
+            contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxWidth().height((112f * scale).dp)
                 .background(Color(0xFF080C11))
@@ -2015,6 +2092,7 @@ private fun TelevisionLiveCard(
 
 @Composable
 private fun TelevisionSearchLanding(
+    firstHistory: FocusRequester,
     values: List<String>,
     onSelect: (String) -> Unit,
     onClear: () -> Unit,
@@ -2059,21 +2137,13 @@ private fun TelevisionSearchLanding(
                     fontWeight = FontWeight.Bold,
                 )
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = (14f * scale).dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = (14f * scale).dp).focusRequester(firstHistory).focusGroup(),
                     contentPadding = PaddingValues(horizontal = (56f * scale).dp),
                     horizontalArrangement = Arrangement.spacedBy((12f * scale).dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     items(values, key = { "tv-history:${it.lowercase(Locale.ROOT)}" }) { query ->
-                        FilterChip(
-                            selected = false,
-                            onClick = { onSelect(query) },
-                            label = { Text(query) },
-                            modifier = Modifier.tvFocusableFrame(
-                                true,
-                                RoundedCornerShape((22f * scale).dp),
-                            ),
-                        )
+                        TelevisionFilterButton(label = query, selected = false, onClick = { onSelect(query) })
                     }
                     item(key = "tv-history:clear") {
                         TextButton(
@@ -2107,12 +2177,14 @@ private fun TelevisionSearchResults(
         "serie" to "Serie",
         "anime" to "Anime",
     )
-    val shown = if (filter == "all") items else items.filter { it.searchType == filter }
+    val shown = remember(filter, items) { if (filter == "all") items else items.filter { it.searchType == filter } }
     val positionKey = "tv-search:$query:$filter"
     val gridState = rememberGridPosition(positionKey)
     val rememberedKey = remember(positionKey) { tvSearchSelectedCards[positionKey] }
-    val restoreIndex = shown.indexOfFirst { it.stableKey == rememberedKey }
-        .takeIf { it >= 0 } ?: gridState.firstVisibleItemIndex.coerceIn(0, shown.lastIndex.coerceAtLeast(0))
+    val restoreIndex = remember(positionKey, shown) {
+        shown.indexOfFirst { it.stableKey == rememberedKey }
+            .takeIf { it >= 0 } ?: gridState.firstVisibleItemIndex.coerceIn(0, shown.lastIndex.coerceAtLeast(0))
+    }
     val firstResultFocus = remember(positionKey) { FocusRequester() }
     LaunchedEffect(positionKey, shown.isNotEmpty()) {
         if (shown.isNotEmpty()) {
@@ -2228,20 +2300,28 @@ private fun TelevisionBrowseCatalog(
 ) {
     val dimensions = LocalPrippiDimensions.current
     val scale = dimensions.uiScale
-    val filters = items.filter(::isBrowseControl).distinctBy { "${it.action}:${it.title}" }
-    val content = items.filterNot(::isBrowseControl)
+    val filters = remember(items) { items.filter(::isBrowseControl).distinctBy { "${it.action}:${it.title}" } }
+    val content = remember(items) { items.filterNot(::isBrowseControl) }
     val more = items.firstOrNull { it.action == "_app_macro_more" }
     val gridState = rememberGridPosition("tv:$positionKey")
     BrowseAutoPaging(gridState, more, content.size, loading, onClick)
-    val activeMacro = items.firstOrNull()
-        ?.toJson()
-        ?.optString("_app_macro")
-        .orEmpty()
+    val activeMacro = remember(items) {
+        items.firstOrNull()?.toJson()?.optString("_app_macro").orEmpty()
+    }
     val firstBrowseFocus = remember(positionKey) { FocusRequester() }
-    val restoreIndex = remember(positionKey) { gridState.firstVisibleItemIndex }
+    val savedCard = remember(positionKey) { tvSearchSelectedCards["tv:$positionKey"] }
+    val startIndex = remember(positionKey) { gridState.firstVisibleItemIndex }
+    val restoreIndex = remember(positionKey, content) {
+        content.indexOfFirst { it.stableKey == savedCard }.takeIf { it >= 0 }
+            ?: startIndex.coerceIn(0, content.lastIndex.coerceAtLeast(0))
+    }
     LaunchedEffect(positionKey, content.isNotEmpty()) {
         if (content.isNotEmpty()) {
-            delay(120)
+            withFrameNanos { }
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == restoreIndex }) {
+                gridState.scrollToItem(restoreIndex)
+            }
+            withFrameNanos { }
             runCatching { firstBrowseFocus.requestFocus() }
         }
     }
@@ -2324,7 +2404,7 @@ private fun TelevisionBrowseCatalog(
                     TelevisionPosterCard(
                         item,
                         modifier = if (index == restoreIndex.coerceIn(0, content.lastIndex)) Modifier.focusRequester(firstBrowseFocus) else Modifier,
-                        onClick = { onClick(item) },
+                        onClick = { tvSearchSelectedCards["tv:$positionKey"] = item.stableKey; onClick(item) },
                     )
                 }
             }
@@ -2342,16 +2422,17 @@ private fun TelevisionFilterButton(
     val scale = LocalPrippiDimensions.current.uiScale
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.height((if (compact) 40f * scale else 46f * scale).dp)
+        Modifier.heightIn(min = (if (compact) 40f * scale else 46f * scale).dp)
+            .semantics { this.selected = selected; role = androidx.compose.ui.semantics.Role.Tab }
             .onFocusChanged { focused = it.isFocused }
             .border(
                 (if (focused) 4f * scale else 1f * scale).dp,
-                if (focused) TvFocusBorder else Color(0xFF365069),
+                if (focused) TvFocusBorder else if (selected) Color(0xFF88D6FF) else Color(0xFF60798F),
                 RoundedCornerShape((20f * scale).dp),
             )
             .background(
                 when {
-                    focused -> TvFocusBackground
+                    focused -> TvFocusBorder
                     selected -> Color(0xFF1D527D)
                     else -> Color(0xFF111B25)
                 },
@@ -2365,6 +2446,7 @@ private fun TelevisionFilterButton(
     ) {
         Text(
             label,
+            color = if (focused) TvFocusInk else Color.White,
             style = if (compact) {
                 MaterialTheme.typography.labelMedium
             } else {
@@ -2387,13 +2469,11 @@ private fun TelevisionPosterCard(
     Column(
         modifier.fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
-            .scale(if (focused) dimensions.focusScale else 1f)
+            .then(if (focused) Modifier.scale(dimensions.focusScale) else Modifier)
             .zIndex(if (focused) 2f else 0f)
-            .border(
-                if (focused) (4f * scale).dp else 0.dp,
-                if (focused) TvFocusBorder else Color.Transparent,
-                RoundedCornerShape((12f * scale).dp),
-            )
+            .then(if (focused) Modifier.border(
+                (4f * scale).dp, TvFocusBorder, RoundedCornerShape((12f * scale).dp)
+            ) else Modifier)
             .background(Color(0xFF111B25), RoundedCornerShape((12f * scale).dp))
             .clickable(onClick = onClick),
     ) {
@@ -2401,7 +2481,7 @@ private fun TelevisionPosterCard(
             AppImage(
                 model = item.posterUrl.ifBlank { item.backdropUrl },
                 fallbackModel = item.backdropUrl,
-                contentDescription = item.title,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                     .clip(
@@ -2423,7 +2503,7 @@ private fun TelevisionPosterCard(
                 start = (9f * scale).dp,
                 end = (9f * scale).dp,
                 top = (8f * scale).dp,
-            ).height((52f * scale).dp),
+            ).heightIn(min = (52f * scale).dp),
         )
         Text(
             posterMetadata(item),
@@ -2506,7 +2586,7 @@ private fun TelevisionActionCard(
     Column(
         modifier.width((230f * scale).dp).height((170f * scale).dp)
             .onFocusChanged { focused = it.isFocused }
-            .scale(if (focused) dimensions.focusScale else 1f)
+            .then(if (focused) Modifier.scale(dimensions.focusScale) else Modifier)
             .zIndex(if (focused) 2f else 0f)
             .border(
                 (if (focused) 4f * scale else 1f * scale).dp,
@@ -2619,10 +2699,10 @@ private fun TelevisionDetail(
         episodes.filter { selectedSeason <= 0 || it.season == selectedSeason }
     }
     val offlineEpisodes = rememberOfflineEpisodes(visibleEpisodes, downloads)
-    val detailScroll = rememberPageScrollState("detail-tv:" + item.continueWatchingKey)
+    val detailScroll = rememberLazyListState()
     val primaryActionFocus = remember(item.stableKey) { FocusRequester() }
     LaunchedEffect(item.stableKey) {
-        delay(160)
+        withFrameNanos { }
         runCatching { primaryActionFocus.requestFocus() }
     }
     LazyColumn(
@@ -2637,8 +2717,8 @@ private fun TelevisionDetail(
                     model = item.backdropUrl.ifBlank { item.posterUrl },
                     fallbackModel = item.posterUrl,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.62f),
                 )
                 if (previewUrls.isNotEmpty()) {
                     Box(
@@ -2680,18 +2760,20 @@ private fun TelevisionDetail(
                 )
                 Column(
                     Modifier.align(Alignment.CenterStart)
-                        .width((650f * scale).dp)
-                        .padding(start = dimensions.screenHorizontalPadding),
+                        .fillMaxWidth().padding(horizontal = dimensions.screenHorizontalPadding),
                     verticalArrangement = Arrangement.spacedBy((12f * scale).dp),
                 ) {
                     Text(
-                        item.title,
+                        item.episodeHeading,
+                        modifier = Modifier.width((600f * scale).dp),
+                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Black,
                         maxLines = 2,
                     )
                     Text(
                         listOfNotNull(
+                            item.episodeSeriesLabel.takeIf { it.isNotBlank() },
                             item.year.takeIf { it > 0 }?.toString(),
                             item.certification.takeIf { it.isNotBlank() },
                             item.runtimeMinutes.takeIf { it > 0 }?.let(::formatRuntimeMinutes),
@@ -2701,17 +2783,20 @@ private fun TelevisionDetail(
                             },
                         ).joinToString("  ·  "),
                         color = Color(0xFFBBD7EF),
+                        modifier = Modifier.width((600f * scale).dp),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
                         overview.ifBlank { item.plot },
-                        maxLines = 5,
+                        modifier = Modifier.width((600f * scale).dp),
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color(0xFFE4EBF3),
                     )
                     Row(
-                        Modifier.focusGroup(),
+                        Modifier.horizontalScroll(rememberScrollState()).focusGroup().padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy((12f * scale).dp),
                     ) {
                         TelevisionDetailActionButton(
@@ -2830,15 +2915,15 @@ private fun TelevisionDetailActionButton(
 ) {
     val scale = LocalPrippiDimensions.current.uiScale
     var focused by remember { mutableStateOf(false) }
-    val normalBackground = if (primary) Color(0xFF9FCBFF) else Color(0xFF172431)
-    val normalForeground = if (primary) Color(0xFF003258) else Color.White
+    val normalBackground = if (primary) Color(0xFF164773) else Color(0xFF172431)
+    val normalForeground = Color.White
     val background = if (focused) Color.White else normalBackground
     val foreground = if (focused) Color(0xFF071019) else normalForeground
     Row(
         modifier
-            .height((52f * scale).dp)
+            .heightIn(min = (52f * scale).dp)
             .onFocusChanged { focused = it.isFocused }
-            .scale(if (focused) 1.06f else 1f)
+            .scale(if (focused) 1.025f else 1f)
             .zIndex(if (focused) 3f else 0f)
             .border(
                 width = if (focused) (4f * scale).dp else (1f * scale).dp,
@@ -3077,6 +3162,7 @@ private fun DownloadsPage(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scale = LocalPrippiDimensions.current.uiScale
+    val motion = android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()
     var pendingRemoval by remember { mutableStateOf<DownloadEntry?>(null) }
     val cancelRemovalFocusRequester = remember { FocusRequester() }
     LaunchedEffect(pendingRemoval?.key) {
@@ -3094,6 +3180,7 @@ private fun DownloadsPage(
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.tvFocusableFrame(isTelevision),
                     onClick = {
                         pendingRemoval = null
                         onRemove(entry)
@@ -3103,7 +3190,7 @@ private fun DownloadsPage(
             dismissButton = {
                 TextButton(
                     onClick = { pendingRemoval = null },
-                    modifier = Modifier.focusRequester(cancelRemovalFocusRequester),
+                    modifier = Modifier.focusRequester(cancelRemovalFocusRequester).tvFocusableFrame(isTelevision),
                 ) { Text("Annulla") }
             },
         )
@@ -3153,6 +3240,7 @@ private fun DownloadsPage(
             HorizontalDivider()
         }
         items(orderedEntries, key = { it.key }) { entry ->
+            var active by remember(entry.key) { mutableStateOf(false) }
             var speedBytesPerSecond by remember(entry.key) { mutableStateOf(0.0) }
             var previousBytes by remember(entry.key) { mutableStateOf(entry.totalBytes) }
             var previousSampleAt by remember(entry.key) { mutableStateOf(SystemClock.elapsedRealtime()) }
@@ -3179,7 +3267,7 @@ private fun DownloadsPage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .basicMarquee(
-                                iterations = Int.MAX_VALUE,
+                                iterations = if (!motion || (isTelevision && !active)) 0 else Int.MAX_VALUE,
                                 animationMode = androidx.compose.foundation.MarqueeAnimationMode.Immediately,
                                 initialDelayMillis = 1200,
                                 delayMillis = 900,
@@ -3240,24 +3328,24 @@ private fun DownloadsPage(
                 trailingContent = {
                     Row {
                         when {
-                            entry.isComplete -> IconButton(onClick = { onPlay(entry) }) {
+                            entry.isComplete -> IconButton(modifier = Modifier.tvFocusableFrame(isTelevision, RoundedCornerShape(24.dp)), onClick = { onPlay(entry) }) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Riproduci offline")
                             }
-                            entry.isActive -> IconButton(onClick = { onPause(entry) }) {
+                            entry.isActive -> IconButton(modifier = Modifier.tvFocusableFrame(isTelevision, RoundedCornerShape(24.dp)), onClick = { onPause(entry) }) {
                                 Icon(Icons.Default.Pause, contentDescription = "Pausa")
                             }
-                            entry.canResume -> IconButton(onClick = { onResume(entry) }) {
+                            entry.canResume -> IconButton(modifier = Modifier.tvFocusableFrame(isTelevision, RoundedCornerShape(24.dp)), onClick = { onResume(entry) }) {
                                 Icon(Icons.Default.Replay, contentDescription = "Riprendi download")
                             }
                         }
                         if (!entry.isActive) {
-                            IconButton(onClick = { pendingRemoval = entry }) {
+                            IconButton(modifier = Modifier.tvFocusableFrame(isTelevision, RoundedCornerShape(24.dp)), onClick = { pendingRemoval = entry }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Elimina download")
                             }
                         }
                     }
                 },
-                modifier = Modifier.tvFocusableFrame(
+                modifier = Modifier.onFocusChanged { active = it.hasFocus }.tvFocusableFrame(
                     isTelevision,
                     RoundedCornerShape((10f * scale).dp),
                 ).clickable(
@@ -3348,8 +3436,15 @@ private fun TelevisionSettingsPage(
             ).show()
         }
     }
+    val settingsScroll = rememberPageScrollState("tv-settings")
+    val checkFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        if (settingsScroll.firstVisibleItemIndex <= 1) runCatching { checkFocus.requestFocus() }
+    }
     LazyColumn(
         Modifier.fillMaxSize().focusGroup(),
+        state = settingsScroll,
         contentPadding = PaddingValues(
             start = dimensions.screenHorizontalPadding,
             end = dimensions.screenHorizontalPadding,
@@ -3365,7 +3460,7 @@ private fun TelevisionSettingsPage(
                 fontWeight = FontWeight.Black,
             )
         }
-        item(key = "settings-update") { AppUpdatePanel() }
+        item(key = "settings-update") { AppUpdatePanel(checkFocus) }
         item(key = "settings-live-access") { LiveAccessPanel() }
         item(key = "settings-profile") { ProfilePanel(profileName, profileStatus, profileBusy, onProfile, true, profileError) }
         categories.forEach { category ->
@@ -3447,7 +3542,7 @@ private fun TelevisionSettingRow(
         )
         Text(
             valueLabel,
-            color = if (setting.enabled) Color(0xFF91CEFF) else Color(0xFF778492),
+            color = if (focused) Color.White else if (setting.enabled) Color(0xFF91CEFF) else Color(0xFFA6B5C4),
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(start = (24f * scale).dp),
         )
@@ -3537,7 +3632,7 @@ private fun LiveAccessPanel() {
             })
             if (accessError) Text("Servizio di associazione non raggiungibile. Riprova.")
             if (device.state !in setOf("pending", "approved")) {
-                Button(enabled = !requesting, onClick = {
+                Button(modifier = Modifier.tvFocusableFrame(LocalPrippiDimensions.current.railWidth > 0.dp), enabled = !requesting, onClick = {
                     requesting = true
                     val replace = device.state == "revoked"
                     scope.launch {
@@ -3559,7 +3654,7 @@ private fun LiveAccessPanel() {
                     }
                 }) { Text(if (requesting) "Invio richiesta…" else "Richiedi accesso") }
             }
-            Button(onClick = {
+            Button(modifier = Modifier.tvFocusableFrame(LocalPrippiDimensions.current.railWidth > 0.dp), onClick = {
                 val input = android.widget.EditText(context).apply {
                     isSingleLine = true
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or
@@ -3600,7 +3695,7 @@ private fun LiveAccessPanel() {
 }
 
 @Composable
-private fun AppUpdatePanel() {
+private fun AppUpdatePanel(checkFocus: FocusRequester? = null) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
@@ -3632,9 +3727,15 @@ private fun AppUpdatePanel() {
             Text("Aggiornamenti app", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(status)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !checking, onClick = ::check) { Text("Controlla ora") }
+                TextButton(
+                    modifier = (checkFocus?.let { Modifier.focusRequester(it) } ?: Modifier)
+                        .tvFocusableFrame(checkFocus != null),
+                    enabled = !checking || checkFocus != null,
+                    onClick = { if (!checking) check() },
+                ) { Text(if (checking) "Controllo…" else "Controlla ora") }
                 update?.let { info ->
                     Button(
+                        modifier = Modifier.tvFocusableFrame(LocalPrippiDimensions.current.railWidth > 0.dp),
                         enabled = !checking,
                         onClick = {
                             checking = true
@@ -3964,6 +4065,7 @@ private fun SearchBar(
     onSearch: () -> Unit,
     requestInitialFocus: Boolean = false,
     television: Boolean = false,
+    historyFocus: FocusRequester? = null,
 ) {
     val fieldFocus = remember { FocusRequester() }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -3997,7 +4099,27 @@ private fun SearchBar(
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(fieldFocus)
-                .tvFocusableFrame(television, RoundedCornerShape(8.dp)),
+                .onPreviewKeyEvent { event ->
+                    val key = event.nativeKeyEvent
+                    if (television && key.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN &&
+                        key.action == android.view.KeyEvent.ACTION_DOWN
+                    ) {
+                        keyboard?.hide()
+                        if (historyFocus != null) {
+                            historyFocus.requestFocus()
+                            true
+                        } else focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+                    } else false
+                },
+            shape = if (television) RoundedCornerShape(14.dp) else OutlinedTextFieldDefaults.shape,
+            colors = if (television) OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = TvFocusBorder,
+                unfocusedBorderColor = Color(0xFF62788F),
+                focusedContainerColor = Color(0xFF17314C),
+                unfocusedContainerColor = Color(0xFF101B28),
+                focusedLabelColor = TvFocusBorder,
+                cursorColor = TvFocusBorder,
+            ) else OutlinedTextFieldDefaults.colors(),
         )
         Spacer(Modifier.width(8.dp))
         Button(
@@ -4116,7 +4238,7 @@ private fun HomePage(
         itemsIndexed(rows, key = { _, row -> row.id }) { rowIndex, row ->
             Column {
                 Text(
-                    row.title,
+                    row.title.replaceFirstChar { it.uppercase() },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -4167,6 +4289,16 @@ private fun HomePage(
     }
 }
 
+private fun artworkRequest(context: android.content.Context, model: Any?) =
+    ImageRequest.Builder(context).data(model)
+        .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+        .apply {
+            (model as? String)?.takeIf { it.startsWith("http") }?.let {
+                val uri = Uri.parse(it)
+                setHeader("Referer", "${uri.scheme}://${uri.host}/")
+            }
+        }
+
 @Composable
 private fun AppImage(
     model: Any?,
@@ -4182,25 +4314,10 @@ private fun AppImage(
             ?: DeviceProfile.detect(imageContext)
         profile.isLowPower || profile.isTelevision
     }
-    val request = remember(activeModel, lowPowerImages) {
-        ImageRequest.Builder(imageContext)
-            .data(activeModel)
-            .setHeader(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
-            )
-            .apply {
-                (activeModel as? String)?.takeIf { it.startsWith("http") }?.let { url ->
-                    runCatching { Uri.parse(url) }.getOrNull()?.let { uri ->
-                        val origin = "${uri.scheme}://${uri.host}/"
-                        setHeader("Referer", origin)
-                    }
-                }
-            }
-            // La dissolvenza mantiene contemporaneamente bitmap vecchia e
-            // nuova. Sulle box da 2 GB è uno spreco visibile durante lo scroll.
-            .crossfade(!lowPowerImages)
-            .build()
+    val request = remember(activeModel, lowPowerImages, imageContext) {
+        artworkRequest(imageContext, activeModel)
+            .crossfade(!lowPowerImages && (android.os.Build.VERSION.SDK_INT < 26 ||
+                android.animation.ValueAnimator.areAnimatorsEnabled())).build()
     }
     if (lowPowerImages) {
         // Avoid a nested composition for every visible card on TV.
@@ -4294,7 +4411,7 @@ private fun LivePage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    row.title,
+                    row.title.replaceFirstChar { it.uppercase() },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -4363,7 +4480,7 @@ private fun LiveCard(
             ) else AppImage(
                 model = item.posterUrl,
                 fallbackModel = item.backdropUrl.takeIf { it.isNotBlank() },
-                contentDescription = item.title,
+                contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                     .background(Color(0xFF0D0D0D))
@@ -4416,7 +4533,7 @@ private fun PosterCard(
                 AppImage(
                     model = item.posterUrl,
                     fallbackModel = item.backdropUrl.takeIf { it.isNotBlank() },
-                    contentDescription = item.title,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)),
@@ -4526,7 +4643,7 @@ private fun SearchResults(
         "serie" to "Serie",
         "anime" to "Anime",
     )
-    val shown = if (filter == "all") items else items.filter { it.searchType == filter }
+    val shown = remember(filter, items) { if (filter == "all") items else items.filter { it.searchType == filter } }
     Column(Modifier.fillMaxSize()) {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -4637,7 +4754,7 @@ private fun AdaptivePosterGridCard(
                 AppImage(
                     model = item.posterUrl.ifBlank { item.backdropUrl },
                     fallbackModel = item.backdropUrl,
-                    contentDescription = item.title,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
@@ -4873,20 +4990,23 @@ private fun DetailPage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            AppImage(
-                model = item.backdropUrl.ifBlank { item.posterUrl },
-                fallbackModel = item.posterUrl.takeIf { it.isNotBlank() },
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(if (isTelevision) 140.dp else 220.dp),
-            )
+            BoxWithConstraints(Modifier.fillMaxWidth().background(Color(0xFF060A0F))) {
+                val bannerHeight = minOf(maxWidth * (9f / 16f), 360.dp)
+                AppImage(
+                    model = item.backdropUrl.ifBlank { item.posterUrl },
+                    fallbackModel = item.posterUrl.takeIf { it.isNotBlank() },
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().height(bannerHeight),
+                )
+            }
         }
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Box {
                     AppImage(
                         model = item.posterUrl,
-                        contentDescription = item.title,
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.width(108.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)),
                     )
@@ -4894,8 +5014,13 @@ private fun DetailPage(
                 }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        item.episodeHeading,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
                     val facts = listOfNotNull(
+                        item.episodeSeriesLabel.takeIf { it.isNotBlank() },
                         item.year.takeIf { it > 0 }?.toString(),
                         item.certification.takeIf { it.isNotBlank() },
                         item.runtimeMinutes.takeIf { it > 0 }?.let(::formatRuntimeMinutes),

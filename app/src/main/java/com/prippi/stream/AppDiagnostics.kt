@@ -297,11 +297,10 @@ class PrippiApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .memoryCache {
             MemoryCache.Builder(this)
-                .maxSizePercent(when {
-                    profile.isLowPower -> 0.06
-                    profile.isTelevision -> 0.12
-                    else -> 0.20
-                })
+                .maxSizeBytes(imageBudgetMb(
+                    (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).memoryClass,
+                    profile
+                ) * 1024 * 1024)
                 .build()
         }
         .diskCache {
@@ -315,8 +314,14 @@ class PrippiApplication : Application(), ImageLoaderFactory {
     override fun onTrimMemory(level: Int) {
         AppDiagnostics.trimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
-            runCatching { imageLoader.memoryCache?.clear() }
-            AppDiagnostics.event("image_memory_cache_cleared level=$level")
+            runCatching {
+                val cache = imageLoader.memoryCache ?: return@runCatching
+                when {
+                    level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL -> cache.clear()
+                    level == TRIM_MEMORY_UI_HIDDEN -> cache.trimMemory(TRIM_MEMORY_RUNNING_LOW)
+                    else -> cache.trimMemory(level)
+                }
+            }
         }
         super.onTrimMemory(level)
     }

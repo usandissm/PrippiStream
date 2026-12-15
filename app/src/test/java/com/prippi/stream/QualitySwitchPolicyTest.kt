@@ -43,7 +43,7 @@ class QualitySwitchPolicyTest {
     }
     @Test fun resolvingAndMediaHaveIndependentAdequateBudgets() {
         assertTrue(QualitySwitchPolicy.resolveBudgetMs()>60_000)
-        assertEquals(90_000,QualitySwitchPolicy.mediaBudgetMs("torrent"))
+        assertEquals(30_000,QualitySwitchPolicy.mediaBudgetMs("torrent"))
         val resolving=TorrentStartupBudget(0,QualitySwitchPolicy.resolveBudgetMs())
         resolving.tick(0,true);assertFalse(resolving.tick(61_000,true))
         val media=TorrentStartupBudget(61_000,QualitySwitchPolicy.mediaBudgetMs("hls"))

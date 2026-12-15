@@ -109,6 +109,11 @@ internal class TimelinePreviewController(private val context: Context, private v
         setTextColor(Color.WHITE); setBackgroundColor(Color.BLACK); textSize = 12f; gravity = Gravity.CENTER
     }
     private val frames = TreeMap<Long, Bitmap>()
+    private val frameLimit = when ((context.applicationContext as? PrippiApplication)?.profile?.performanceTier) {
+        PerformanceTier.LOW -> 40
+        else -> 96
+    }
+    private var writesSinceSweep = 0
     private var directory: File? = null
     private var decoder: ExoPlayer? = null
     private var url = ""
@@ -152,7 +157,7 @@ internal class TimelinePreviewController(private val context: Context, private v
         // Disk I/O is not allowed to hold up playback or cursor movement.
         io.execute {
             val loaded = folder.listFiles()?.filter { it.extension == "jpg" }
-                ?.sortedByDescending(File::lastModified)?.take(96).orEmpty().mapNotNull { file ->
+                ?.sortedByDescending(File::lastModified)?.take(frameLimit).orEmpty().mapNotNull { file ->
                     val position = file.nameWithoutExtension.toLongOrNull() ?: return@mapNotNull null
                     val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
                         inPreferredConfig = Bitmap.Config.RGB_565
@@ -265,8 +270,9 @@ internal class TimelinePreviewController(private val context: Context, private v
     }
 
     private fun putFrame(position: Long, bitmap: Bitmap, persist: Boolean) {
-        if (frames.size >= 96 && !frames.containsKey(position)) {
-            val oldest = frames.keys.firstOrNull { it != TimelinePreviewPolicy.nearest(frames.keys, requested ?: position) }
+        if (frames.size >= frameLimit && !frames.containsKey(position)) {
+            val center = requested ?: position
+            val oldest = frames.keys.maxByOrNull { kotlin.math.abs(it - center) }
             if (oldest != null) frames.remove(oldest)
         }
         frames[position] = bitmap
@@ -280,6 +286,8 @@ internal class TimelinePreviewController(private val context: Context, private v
                 stage.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 75, it) }
                 val target = File(folder, "$position.jpg")
                 if (!stage.renameTo(target)) stage.delete()
+                // One scan per batch instead of traversing every title per frame.
+                if (writesSinceSweep++ % 12 != 0) return@execute
                 folder.listFiles()?.filter { it.extension == "jpg" }?.sortedByDescending(File::lastModified)
                     ?.drop(96)?.forEach(File::delete)
                 // Bounded disposable cache across all titles; no playback URLs or credentials.
