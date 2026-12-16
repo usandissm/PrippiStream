@@ -1,0 +1,4 @@
+• Telefono e tablet: scelta della qualità più compatta e leggibile, con la sola opzione selezionata in evidenza.
+• Su schermi bassi e in orizzontale, Riproduci e Annulla restano raggiungibili. L'elenco scorre solo se non entra tutto.
+• L'avviso sulle fonti P2P non sposta più le opzioni quando cambi selezione.
+• Su TV restano invariati il menu qualità e la navigazione con il telecomando.
