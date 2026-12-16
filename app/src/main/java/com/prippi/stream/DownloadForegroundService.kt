@@ -66,6 +66,17 @@ class DownloadForegroundService : Service() {
                 val entries = DownloadLibrary.read(resumeInterrupted = first && restoreAfterRestart)
                 first = false
                 val active = entries.filter { it.isActive }
+                val reportCopy: (DownloadExport.Progress) -> Unit = { progress ->
+                    (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(
+                        NOTIFICATION_ID, notification("${progress.title} · ${exportEta(progress.remainingSeconds)}",
+                            progress.percentage, false)
+                    )
+                }
+                if (DownloadExport.processManual(applicationContext, entries, reportCopy) ||
+                    (active.isEmpty() && DownloadExport.automatic(applicationContext, entries, reportCopy))) {
+                    idlePolls = 0
+                    continue
+                }
                 if (active.isEmpty()) {
                     // Piccola finestra: il comando UI che accoda/riprende e il
                     // servizio possono partire nello stesso istante.

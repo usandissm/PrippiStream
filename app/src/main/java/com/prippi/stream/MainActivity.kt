@@ -99,6 +99,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -3164,6 +3165,22 @@ private fun DownloadsPage(
     val scale = LocalPrippiDimensions.current.uiScale
     val motion = android.os.Build.VERSION.SDK_INT < 26 || android.animation.ValueAnimator.areAnimatorsEnabled()
     var pendingRemoval by remember { mutableStateOf<DownloadEntry?>(null) }
+    var exportTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val copyProgress by DownloadExport.progress.collectAsState()
+    val pendingKeys by DownloadExport.pendingKeys.collectAsState()
+    val copyResult by DownloadExport.result.collectAsState()
+    val exportedKeys by DownloadExport.exportedKeys.collectAsState()
+    LaunchedEffect(context) { DownloadExport.restoreExported(context) }
+    val picker = downloadFolderPicker { tree ->
+        entries.firstOrNull { it.key == exportTarget }?.let { entry ->
+            val queued = runCatching { DownloadExport.enqueue(context, tree, entry) }.isSuccess
+            if (queued) DownloadForegroundService.start(context)
+            android.widget.Toast.makeText(context,
+                if (queued) "Copia esterna aggiunta alla coda" else "Impossibile accodare la copia",
+                android.widget.Toast.LENGTH_SHORT).show()
+        }
+        exportTarget = null
+    }
     val cancelRemovalFocusRequester = remember { FocusRequester() }
     LaunchedEffect(pendingRemoval?.key) {
         if (isTelevision && pendingRemoval != null) {
@@ -3183,6 +3200,8 @@ private fun DownloadsPage(
                     modifier = Modifier.tvFocusableFrame(isTelevision),
                     onClick = {
                         pendingRemoval = null
+                        // The external copy stays where it is; only the green mark belongs to this download.
+                        DownloadExport.forgetExported(context, entry.key)
                         onRemove(entry)
                     },
                 ) { Text("Elimina") }
@@ -3226,6 +3245,26 @@ private fun DownloadsPage(
         return
     }
     LazyColumn(Modifier.fillMaxSize().focusGroup(), state = rememberPageScrollState("downloads")) {
+        copyProgress?.let { progress ->
+            item(key = "download-export-progress") {
+                ListItem(
+                    headlineContent = { Text("Salvataggio esterno · ${progress.percentage}%") },
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(progress.title)
+                            LinearProgressIndicator(progress = { progress.percentage / 100f }, modifier = Modifier.fillMaxWidth())
+                            Text("${progress.phase} · ${exportEta(progress.remainingSeconds)}")
+                        }
+                    },
+                )
+            }
+        }
+        if (pendingKeys.isNotEmpty()) item(key = "download-export-queue") {
+            Text("Copie esterne in coda o in corso: ${pendingKeys.size}", Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+        if (copyProgress == null && pendingKeys.isEmpty()) copyResult?.let { message ->
+            item(key = "download-export-result") { Text(message, Modifier.padding(16.dp)) }
+        }
         if (!isTelevision && onAddYoutube != null) item(key = "download-add-youtube") {
             Button(onClick = onAddYoutube, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text("Aggiungi da YouTube")
@@ -3338,7 +3377,22 @@ private fun DownloadsPage(
                                 Icon(Icons.Default.Replay, contentDescription = "Riprendi download")
                             }
                         }
-                        if (!entry.isActive) {
+                        if (entry.isComplete) {
+                            IconButton(
+                                enabled = entry.key !in pendingKeys,
+                                modifier = Modifier.tvFocusableFrame(isTelevision, RoundedCornerShape(24.dp)),
+                                onClick = { exportTarget = entry.key; picker() },
+                            ) {
+                                val exported = entry.key in exportedKeys
+                                Icon(
+                                    imageVector = if (exported) Icons.Default.CheckCircle else Icons.Default.Download,
+                                    contentDescription = if (exported) "Già esportato. Salva un’altra copia"
+                                        else "Salva una copia fuori dall’app",
+                                    tint = if (exported) Color(0xFF81E3A0) else LocalContentColor.current,
+                                )
+                            }
+                        }
+                        if (!entry.isActive && entry.key !in pendingKeys) {
                             IconButton(modifier = Modifier.tvFocusableFrame(isTelevision, RoundedCornerShape(24.dp)), onClick = { pendingRemoval = entry }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Elimina download")
                             }
@@ -3463,6 +3517,7 @@ private fun TelevisionSettingsPage(
         item(key = "settings-update") { AppUpdatePanel(checkFocus) }
         item(key = "settings-live-access") { LiveAccessPanel() }
         item(key = "settings-profile") { ProfilePanel(profileName, profileStatus, profileBusy, onProfile, true, profileError) }
+        item(key = "settings-download-destination") { DownloadExportSetting { it.tvFocusableFrame(true) } }
         categories.forEach { category ->
             item(key = "tv-category:${category.label}") {
                 Text(
@@ -3576,6 +3631,7 @@ private fun SettingsPage(
         item(key = "app-update") { AppUpdatePanel() }
         item(key = "live-access") { LiveAccessPanel() }
         item(key = "profile-sync") { ProfilePanel(profileName, profileStatus, profileBusy, onProfile, false, profileError) }
+        item(key = "download-destination") { DownloadExportSetting() }
         categories.forEach { category ->
             item(key = "category:${category.label}") {
                 Text(
