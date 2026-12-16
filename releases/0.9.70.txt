@@ -1,0 +1,5 @@
+• Nuova impostazione «Destinazione download»: oltre che nell'app, puoi salvare i download in una cartella del dispositivo, su scheda SD o su chiavetta USB.
+• Per i download già completati c'è il pulsante «Salva una copia fuori dall'app».
+• La copia è un unico file video, con audio e sottotitoli inclusi.
+• Puoi mettere più copie in coda e continuare a usare l'app: una barra mostra l'avanzamento e il tempo rimanente, anche nella notifica.
+• I contenuti già salvati fuori dall'app sono indicati da un'icona verde.
