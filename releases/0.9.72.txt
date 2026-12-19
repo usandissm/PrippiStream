@@ -1,0 +1,2 @@
+• I log diagnostici non sono più accessibili dalla rete locale. Puoi continuare a condividerli manualmente da Impostazioni → Supporto.
+• Gli aggiornamenti dell’app vengono scaricati nella cache privata di PrippiStream. I video già scaricati non vengono spostati né eliminati.

@@ -92,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 126' in gradle
-assert 'versionName = "0.9.71"' in gradle
+assert 'versionCode = 127' in gradle
+assert 'versionName = "0.9.72"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle
@@ -124,6 +124,11 @@ for marker in (
     assert marker in remote_registry
 
 diagnostics = read("app/src/main/java/com/prippi/stream/AppDiagnostics.kt")
+assert diagnostics.count("startLocalServer()") == 2
+assert 'if (BuildConfig.DEBUG && BuildConfig.BUILD_TYPE == "debug") startLocalServer()' in diagnostics
+assert "server.bind(InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), PORT))" in diagnostics
+assert "getExternalFilesDir" not in read("app/src/main/java/com/prippi/stream/AppUpdateManager.kt")
+assert "external-files-path" not in read("app/src/main/res/xml/update_file_paths.xml")
 for marker in (
     "Thread.setDefaultUncaughtExceptionHandler",
     "last-crash.log",

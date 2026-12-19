@@ -6,7 +6,6 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -92,8 +91,7 @@ object AppUpdateManager {
         info: AppUpdateInfo,
         onProgress: suspend (AppUpdateProgress) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
-        val directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.cacheDir, "updates")
+        val directory = File(context.cacheDir, "updates")
         directory.mkdirs()
         val safeName = info.assetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val target = File(directory, safeName)

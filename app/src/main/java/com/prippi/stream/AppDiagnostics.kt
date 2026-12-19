@@ -28,8 +28,8 @@ import kotlin.concurrent.thread
 /**
  * Diagnostica persistente per box sulle quali ADB di rete non è disponibile.
  *
- * Il report resta nel sandbox dell'app e, mentre il processo è attivo, è
- * leggibile dalla sola rete locale su http://<ip-box>:18765/diagnostics.
+ * La release condivide il report solo su richiesta dell'utente.
+ * Il server di sviluppo è limitato al loopback delle build debug.
  */
 object AppDiagnostics {
     private const val PORT = 18765
@@ -87,7 +87,7 @@ object AppDiagnostics {
                     "device=${Build.MANUFACTURER}/${Build.MODEL} android=${Build.VERSION.RELEASE} " +
                     "api=${Build.VERSION.SDK_INT} abis=${Build.SUPPORTED_ABIS.joinToString()}",
             )
-            startLocalServer()
+            if (BuildConfig.DEBUG && BuildConfig.BUILD_TYPE == "debug") startLocalServer()
         }
     }
 
@@ -214,7 +214,7 @@ object AppDiagnostics {
             runCatching {
                 ServerSocket().use { server ->
                     server.reuseAddress = true
-                    server.bind(InetSocketAddress(PORT))
+                    server.bind(InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), PORT))
                     appendEvent("diagnostics_server listening=$PORT")
                     while (!server.isClosed) {
                         val socket = server.accept()
