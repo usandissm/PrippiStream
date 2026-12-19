@@ -34,12 +34,12 @@ internal class RollingTorrentCache(
 
     private fun rotate(first: Int) {
         live()
-        val range = windows.window(first)
         previous?.let {
             if (opened === it) closeInput()
             if (!it.dir.deleteRecursively()) throw IOException("Impossibile liberare il buffer precedente")
             previous = null
         }
+        val range = windows.window(first, StatFs(root.absolutePath).availableBytes)
         checkSpace((range.last-first+1L)*windows.pieceLength)
         val old = handle
         if (old != null) {
@@ -102,8 +102,9 @@ internal class RollingTorrentCache(
     }
 
     private fun checkSpace(bytes: Long) {
-        if (StatFs(root.absolutePath).availableBytes < TorrentStreamPolicy.FREE_RESERVE_BYTES + bytes)
-            throw IOException("Spazio insufficiente per il buffer video")
+        val free = StatFs(root.absolutePath).availableBytes
+        if (free < windows.reserve + TorrentStreamPolicy.STREAM_OVERHEAD_BYTES + bytes)
+            throw IOException("Spazio insufficiente per il buffer P2P: libero_mib=${free/1048576} riserva_mib=${windows.reserve/1048576} richiesti_mib=${bytes/1048576}")
     }
 
     private fun prioritize(piece: Int) {

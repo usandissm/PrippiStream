@@ -2581,6 +2581,7 @@ open class PlayerActivity : ComponentActivity() {
         if (PlaybackCompatibility.incompatible(request) && qualitySwitch?.restoring != true &&
             (index < playbackCandidates.lastIndex || qualitySwitch != null)) {
             android.util.Log.i("PrippiQuality", "unsupported device format index=$index codec=${request.videoCodec}")
+            AppDiagnostics.event("torrent_source_skipped reason=unsupported_device index=${index+1}/${playbackCandidates.size} height=${request.maxVideoHeight} codec=${request.videoCodec} main10=${request.requiresMain10}")
             notifyDecoderFailure(true)
             if (!failQualitySwitch("unsupported_device", decoderFailure=true)) {
                 stalledTorrentSources.getOrPut(qualityPoolKey){mutableSetOf()}.add(TorrentAutoQuality.sourceKey(request))
@@ -2588,7 +2589,10 @@ open class PlayerActivity : ComponentActivity() {
             }
             return
         }
-        if (request.manifest == "torrent") android.util.Log.i("PrippiQuality", "play height=${request.maxVideoHeight} candidate=${index+1}/${playbackCandidates.size}")
+        if (request.manifest == "torrent") {
+            android.util.Log.i("PrippiQuality", "play height=${request.maxVideoHeight} candidate=${index+1}/${playbackCandidates.size}")
+            AppDiagnostics.event("torrent_source_attempt height=${request.maxVideoHeight} codec=${request.videoCodec} range=${request.dynamicRange} index=${index+1}/${playbackCandidates.size}")
+        }
         if (request.manifest != "torrent" || torrentRuntimeSource != request.url) {
             torrentRuntime?.close()
             torrentRuntime = null
@@ -2868,6 +2872,7 @@ open class PlayerActivity : ComponentActivity() {
         val transaction=qualitySwitch ?: return false
         android.util.Log.i("PrippiQuality", "failed index=$currentCandidateIndex reason=$reason")
         playbackCandidates.getOrNull(currentCandidateIndex)?.takeIf{it.manifest=="torrent"}?.let{
+            AppDiagnostics.event("torrent_quality_switch_failed reason=$reason height=${it.maxVideoHeight} index=${currentCandidateIndex+1} device_failure=$decoderFailure")
             if (!decoderFailure) ExperimentalTorrentAccess.sourceFailed(it.url)
             runCatching { ContentItem.fromJson(JSONObject(contentJson)).stableKey }.getOrNull()?.let { key ->
                 stalledTorrentSources.getOrPut(key){mutableSetOf()}.add(TorrentAutoQuality.sourceKey(it))
@@ -3130,7 +3135,10 @@ open class PlayerActivity : ComponentActivity() {
                                         activityStarted && current.playWhenReady && !seeking && qualitySwitch==null &&
                                             alternativeQualityDialog?.isShowing!=true &&
                                             current.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE) &&
-                                    autoLowerTorrentQuality(current,currentRequest,true)) return
+                                    autoLowerTorrentQuality(current,currentRequest,true)) {
+                                    AppDiagnostics.event("torrent_source_skipped reason=repeated_buffering_after_first_frame")
+                                    return
+                                }
                                 startupHandler.postDelayed(this,500)
                             }
                         },500)
@@ -3307,6 +3315,21 @@ open class PlayerActivity : ComponentActivity() {
 
                     override fun onPlayerError(error: PlaybackException) {
                         if (!isPlaybackGenerationActive(generation) || player !== current) return
+                        if (manifest == "torrent") {
+                            val chain = generateSequence<Throwable>(error) { it.cause }
+                                .take(6).joinToString(" | ") { cause ->
+                                    val detail = cause.message.orEmpty()
+                                        .replace(Regex("(?i)(?:https?://|magnet:|file://)\\S+"), "[source]")
+                                        .replace(Regex("[\\r\\n]+"), " ").take(240)
+                                    "${cause.javaClass.simpleName}:$detail"
+                                }
+                            val exo = error as? androidx.media3.exoplayer.ExoPlaybackException
+                            val format = exo?.rendererFormat
+                            AppDiagnostics.event("torrent_source_failed code=${error.errorCodeName} " +
+                                "index=${currentCandidateIndex+1}/${playbackCandidates.size} " +
+                                "height=${currentRequest?.maxVideoHeight} rendered=$rendered " +
+                                "mime=${format?.sampleMimeType} codec=${format?.codecs} format_support=${exo?.rendererFormatSupport} cause=$chain")
+                        }
                         loadingPanel.hide()
                         val decoderFailure = manifest == "torrent" && error.errorCode in 4001..4999
                         if (decoderFailure) {

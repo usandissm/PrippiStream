@@ -133,7 +133,13 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
             ?: throw IOException("Torrent multi-video: selezionare prima un file preciso")
         val size = files.fileSize(index)
         val offset = files.fileOffset(index)
-        val windows = TorrentStreamPolicy.Windows(offset, size, info.pieceLength(), StatFs(dir.absolutePath).availableBytes)
+        val stats = StatFs(dir.absolutePath)
+        val free = stats.availableBytes
+        val total = stats.totalBytes
+        com.prippi.stream.AppDiagnostics.event("torrent_storage free_mib=${free/1048576} total_mib=${total/1048576} " +
+            "reserve_mib=${TorrentStreamPolicy.streamReserve(free,total)/1048576} piece_bytes=${info.pieceLength()}")
+        val windows = TorrentStreamPolicy.Windows(offset, size, info.pieceLength(), free, total)
+        com.prippi.stream.AppDiagnostics.event("torrent_cache budget_mib=${windows.budget/1048576} slot_pieces=${windows.slotPieces}")
         cache = RollingTorrentCache(session, info, dir, files.filePath(index), windows, paused::get, ::live)
         Selected(offset, size, info.pieceLength()).also {
             selected=it
