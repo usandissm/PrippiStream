@@ -3,6 +3,9 @@ package com.prippi.stream
 /** Arithmetic shared by the disk gate and unit tests. No native library required. */
 object TorrentStreamPolicy {
     const val FREE_RESERVE_BYTES = 2L * 1024 * 1024 * 1024
+    private const val MIB = 1024L * 1024
+    const val STREAM_OVERHEAD_BYTES = 32 * MIB
+    const val MIN_STREAM_RESERVE_BYTES = 128 * MIB
     const val READ_AHEAD_BYTES = 16L * 1024 * 1024
     const val PIECE_TIMEOUT_MS = 25_000L
 
@@ -23,21 +26,37 @@ object TorrentStreamPolicy {
         return (offset / pieceLength).toInt()..(end / pieceLength).toInt()
     }
 
+    /** Keep a fixed safety reserve for this session; it depends on the real device
+     * volume and available space, not on the total movie size. Offline downloads
+     * retain their separate, conservative 2 GiB reserve.
+     */
+    fun streamReserve(freeBytes: Long, totalBytes: Long): Long =
+        minOf(freeBytes / 3, totalBytes / 20, FREE_RESERVE_BYTES)
+            .coerceAtLeast(MIN_STREAM_RESERVE_BYTES)
+
     /** Two sparse slots, including the boundary pieces shared with adjacent files. */
-    class Windows(offset: Long, size: Long, val pieceLength: Int, freeBytes: Long) {
+    class Windows(offset: Long, size: Long, val pieceLength: Int, freeBytes: Long,
+                  totalBytes: Long = 64L * 1024 * MIB) {
         val video = pieces(offset, size, pieceLength)
-        private val mib = 1024L * 1024
-        private val available = (freeBytes - FREE_RESERVE_BYTES - 32*mib).coerceAtLeast(0)
-        val budget = (available / 2).coerceIn(256*mib, 1024*mib)
+        val reserve = streamReserve(freeBytes, totalBytes)
+        private val available = (freeBytes - reserve - STREAM_OVERHEAD_BYTES).coerceAtLeast(0)
+        val budget = minOf(available / 2, 1024 * MIB)
         val slotPieces = (budget / 2 / pieceLength).toInt()
         init {
-            require(slotPieces > 0 && available >= minOf(budget, (video.last-video.first+1L)*pieceLength)) {
-                "Spazio insufficiente per il buffer temporaneo e la riserva di sistema"
+            require(slotPieces > 0) {
+                "Spazio insufficiente per il buffer P2P: libero_mib=${freeBytes/MIB} riserva_mib=${reserve/MIB} pezzo_bytes=$pieceLength"
             }
         }
         fun window(first: Int): IntRange {
             require(first in video)
             return first..minOf(video.last.toLong(), first.toLong()+slotPieces-1).toInt()
+        }
+        fun window(first: Int, currentFreeBytes: Long): IntRange {
+            require(first in video)
+            val usable = (currentFreeBytes - reserve - STREAM_OVERHEAD_BYTES).coerceAtLeast(0)
+            val count = minOf(slotPieces.toLong(), usable / pieceLength)
+            require(count > 0) { "Spazio insufficiente per il buffer P2P: libero_mib=${currentFreeBytes/MIB} riserva_mib=${reserve/MIB}" }
+            return first..minOf(video.last.toLong(), first.toLong() + count - 1).toInt()
         }
         fun ahead(first: Int, end: Int): IntRange {
             val count = maxOf(2L, (READ_AHEAD_BYTES + pieceLength - 1) / pieceLength)

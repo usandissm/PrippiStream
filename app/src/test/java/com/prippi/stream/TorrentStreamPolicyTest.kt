@@ -30,7 +30,22 @@ class TorrentStreamPolicyTest {
         assertEquals(1024L*mib,TorrentStreamPolicy.Windows(0,100000000000L,mib,8000L*mib).budget)
     }
     @Test(expected=IllegalArgumentException::class) fun preservesFreeSpaceReserve() {
-        TorrentStreamPolicy.Windows(0,1000,1024,TorrentStreamPolicy.FREE_RESERVE_BYTES+999)
+        TorrentStreamPolicy.Windows(0,1000,1024,TorrentStreamPolicy.MIN_STREAM_RESERVE_BYTES+999)
+    }
+    @Test fun smallStickCanStreamWithLessThanHalfAGigabyte() {
+        val mib = 1024L * 1024
+        val w = TorrentStreamPolicy.Windows(0,20L*1024*mib,(4*mib).toInt(),400*mib,5000*mib)
+        assertTrue(w.reserve >= 128*mib)
+        assertTrue(w.budget < 256*mib)
+        assertTrue(w.slotPieces >= 2)
+        assertTrue(w.reserve + TorrentStreamPolicy.STREAM_OVERHEAD_BYTES + 2L*w.slotPieces*w.pieceLength <= 400*mib)
+        val smaller = w.window(10, w.reserve + TorrentStreamPolicy.STREAM_OVERHEAD_BYTES + 8*mib)
+        assertEquals(10..11, smaller)
+    }
+    @Test fun cannotConsumeRemainingSystemReserveDuringPlayback() {
+        val mib = 1024L * 1024
+        val w = TorrentStreamPolicy.Windows(0,1024*mib,(8*mib).toInt(),400*mib,5000*mib)
+        assertTrue(runCatching { w.window(0,w.reserve + TorrentStreamPolicy.STREAM_OVERHEAD_BYTES + mib) }.isFailure)
     }
     @Test fun excludesSamplesAndNonVideoFiles() {
         assertTrue(TorrentStreamPolicy.isVideo("Season/movie.mkv"))

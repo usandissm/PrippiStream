@@ -1,0 +1,3 @@
+• Cache di riproduzione 4K e Full HD adattata allo spazio realmente disponibile sul dispositivo, soprattutto sulle TV e sulle stick con poca memoria.
+• Riserva di sicurezza mantenuta durante la visione; se lo spazio diminuisce, il buffer può ridursi senza toccare i download salvati.
+• Diagnostica più dettagliata delle fonti non riproducibili, con motivi dei fallback e informazioni sulla compatibilità video.
