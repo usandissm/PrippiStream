@@ -1418,7 +1418,7 @@ def get_channels(row):
 
 
 # ── row building ─────────────────────────────────────────────────────────────
-def build_items(row):
+def build_items(row, cached_only=False):
     """Build the Item list for a row.  Items carry the channel poster and a
     sport_* payload used by the home's click handler to play them directly.
     infoLabels['_enr']=1 makes the home's TMDB-enrichment loops skip them."""
@@ -1426,7 +1426,8 @@ def build_items(row):
     remote_rows = []
     if row in ('sky', 'sport'):
         from platformcode import live_catalog
-        live_catalog.refresh()
+        if not cached_only:
+            live_catalog.refresh()
         remote_rows = live_catalog.online_rows(row)
         for ch in remote_rows:
             ch['logo'] = _catalog_logo(ch)

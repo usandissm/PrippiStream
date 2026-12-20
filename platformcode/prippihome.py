@@ -160,7 +160,7 @@ def _snapshot_write(rows, host):
     t.start()
 
 
-def _snapshot_read():
+def _snapshot_read(max_age=_SNAPSHOT_MAX_AGE):
     """Ritorna (rows, ts, host) dallo snapshot, o (None, 0, '') se assente/illeggibile/
     scaduto oltre _SNAPSHOT_MAX_AGE. Ricostruisce gli Item con fromjson."""
     try:
@@ -179,7 +179,7 @@ def _snapshot_read():
         if not isinstance(payload, dict) or payload.get('version') != 1:
             return None, 0, ''
         ts = float(payload.get('ts') or 0)
-        if (__import__('time').time() - ts) > _SNAPSHOT_MAX_AGE:
+        if (__import__('time').time() - ts) > max_age:
             return None, 0, ''
         rows = []
         for lbl, jitems in payload.get('rows', []):
@@ -1418,7 +1418,7 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         for _key in ('sky', 'sport', 'tv'):
             if not _row_hidden(_row_toggle[_key]):
                 try:
-                    _live_seed[_key] = sportchannels.build_items(_key) or []
+                    _live_seed[_key] = sportchannels.build_items(_key, cached_only=True) or []
                 except Exception as exc:
                     logger.error('[PrippiHome] EPG seed %s: %s' % (_key, str(exc)))
                     _live_seed[_key] = []
@@ -1516,13 +1516,17 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             # Focus e hero sulla PRIMA riga non vuota: con gli slot riservati
             # (CW/Download/SKY/Sport/TV sempre presenti, anche vuoti/nascosti)
             # la riga 1 può essere un gruppo nascosto — mai focalizzarlo.
-            first_idx = 0
+            first_idx = None
             for n, (_lbl, _its) in enumerate(self.rows_data[:self._num_rows]):
                 if _its:
                     first_idx = n
                     break
-            self._update_hero(first_idx)
-            self.setFocusId(ROW_WRAPLIST_BASE + first_idx * ROW_STEP)
+            if first_idx is None:
+                self.setFocusId(SEARCH_BTN_HOME)
+            else:
+                self._populate_single_row(first_idx)
+                self._update_hero(first_idx)
+                self.setFocusId(ROW_WRAPLIST_BASE + first_idx * ROW_STEP)
         try:
             from platformcode import perf
             perf.note('home.mem_mb', '%s (al paint)' % xbmc.getInfoLabel('System.Memory(used)'))
@@ -1628,10 +1632,9 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
 
         self._set_loading(8)
 
-        # Do this before trusting the disk snapshot. It both discovers a
-        # domain migration on this opening and prevents cached URLs from
-        # masking the actual state of StreamingCommunity.
-        _prepare_sc_host()
+        # DNS can outlive the socket timeout. Never gate local navigation on it.
+        preflight = threading.Thread(target=_prepare_sc_host, daemon=True)
+        preflight.start()
 
         from time import time as _now
 
@@ -1648,21 +1651,20 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         _snap_age = None
         if _cache['data'] is None and config.get_setting('home_snapshot', default=True):
             try:
-                _snap_rows, _snap_ts, _snap_host = _snapshot_read()
+                _snap_rows, _snap_ts, _snap_host = _snapshot_read(max_age=30 * 86400)
             except Exception:
                 _snap_rows, _snap_ts, _snap_host = None, 0, ''
             if _snap_rows:
-                # Se il dominio SC è cambiato dall'ultima sessione, gli URL nello
-                # snapshot sono vecchi: scartalo (il click si auto-riparerebbe
-                # comunque, ma un cold load qui è più pulito).
                 _cur_host = ''
                 try:
-                    from channels import streamingcommunity as _sc
-                    _cur_host = (getattr(_sc, 'host', '') or '').rstrip('/')
+                    _cur_host = (config.get_channel_url(name='streamingcommunity') or '').rstrip('/')
                 except Exception:
                     pass
-                if _snap_host and _cur_host and _snap_host.rstrip('/') != _cur_host:
-                    logger.info('[PrippiHome] snapshot host mismatch → cold load')
+                if (_now() - _snap_ts > _SNAPSHOT_MAX_AGE or
+                        (_snap_host and _cur_host and _snap_host.rstrip('/') != _cur_host)):
+                    logger.info('[PrippiHome] retaining stale snapshot for slow startup')
+                    _cache['data'], _cache['ts'] = _snap_rows, _snap_ts
+                    _snap_age = max(_CACHE_TTL + 1, _now() - _snap_ts)
                 else:
                     _cache['data'] = _snap_rows
                     _cache['ts'] = _snap_ts
@@ -1695,23 +1697,62 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             # cache, rinfresca in BACKGROUND per la PROSSIMA apertura: aggiorna
             # solo snapshot + _cache (dati), senza toccare la UI corrente → nessun
             # flicker né spostamento di focus.
-            if (_snap_age is not None and _snap_age > _CACHE_TTL
-                    and not self._low_power):
-                _target = (self._run_heavy_bg if self._low_power
-                           else self._revalidate_snapshot_silent)
-                _args = ((self._revalidate_snapshot_silent,)
-                         if self._low_power else ())
-                t = threading.Thread(target=_target, args=_args)
+            if _snap_age is not None and _snap_age > _CACHE_TTL:
+                def refresh_snapshot():
+                    preflight.join(timeout=10)
+                    if self._low_power:
+                        self._run_heavy_bg(self._revalidate_snapshot_silent)
+                    else:
+                        self._revalidate_snapshot_silent()
+                t = threading.Thread(target=refresh_snapshot)
                 t.daemon = True
                 t.start()
             return
 
         # ---- PROGRESSIVE PATH ----
-        try:
-            main_rows, host, homepage_data = _fetch_main_rows(progress_cb=self._set_loading)
-        except Exception as exc:
-            logger.error('[PrippiHome] main fetch error: %s' % str(exc))
-            main_rows, host, homepage_data = [], '', None
+        result = []
+        def fetch_initial():
+            preflight.join(timeout=10)
+            if self._alive and not _shutdown_event.is_set():
+                try:
+                    result.append(_fetch_main_rows())
+                except Exception as exc:
+                    logger.error('[PrippiHome] main fetch error: %s' % str(exc))
+        worker = threading.Thread(target=fetch_initial, daemon=True)
+        worker.start()
+        worker.join(timeout=3.5)
+        if not self._alive or _shutdown_event.is_set():
+            return
+        if worker.is_alive():
+            logger.info('[PrippiHome] slow network: painting local rows first')
+            cw_items, need_4k_fill = self._assemble_initial([])
+            self._set_loading(100)
+            self._render_now(cw_items)
+            while worker.is_alive() and self._alive and not _shutdown_event.is_set():
+                worker.join(timeout=0.25)
+            if not self._alive or _shutdown_event.is_set():
+                return
+            main_rows, host, homepage_data = result[0] if result else ([], '', None)
+            if main_rows:
+                for _, items in main_rows:
+                    for it in items:
+                        _apply_cw_to_item(it)
+                with self._rows_lock:
+                    start = len(self.rows_data)
+                    self.rows_data.extend((label, items[:20] if self._low_power else items)
+                                          for label, items in main_rows)
+                    self._num_rows = min(len(self.rows_data), MAX_ROWS)
+                for i in range(start, min(start + 2, MAX_ROWS)):
+                    if i < self._num_rows:
+                        self._populate_single_row(i)
+                if host:
+                    threading.Thread(target=self._bg_load_archive,
+                                     args=(host, homepage_data, main_rows, cw_items), daemon=True).start()
+            if not main_rows or not host:
+                self._start_anime_append(cw_items)
+            self._start_bg_tasks(need_4k_fill, enrich=True)
+            return
+        main_rows, host, homepage_data = result[0] if result else ([], '', None)
         _pt = perf.mark('home.fetch_main (cold)', _pt)
 
         if not main_rows and _cache['data']:
@@ -8704,7 +8745,9 @@ def _fetch_main_rows(progress_cb=None):
             _pt.daemon = True
             _pthreads.append(_pt)
             _pt.start()
-        _deadline = time.monotonic() + 15.0
+        # Cold Home paints local rows independently after 3.5s. Keep late
+        # page results instead of abandoning the workers after 15s.
+        _deadline = time.monotonic() + 60.0
         for _pt in _pthreads:
             _remaining = _deadline - time.monotonic()
             if _remaining <= 0:
