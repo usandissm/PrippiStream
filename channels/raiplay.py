@@ -157,14 +157,16 @@ def live(item):
     logger.debug()
     itemlist = []
     item.forcethumb = True
-    items = requests.get(getUrl(item.args)).json()['on_air']
+    items = requests.get(getUrl(item.args), timeout=(4, 8)).json()['on_air']
     for it in items:
         title = it['channel']
         url = '{}/dirette/{}'.format(host, title.lower().replace(' ',''))
-        fanart = getUrl(it['currentItem']['image'])
-        current = it['currentItem']
-        next = it['nextItem']
-        plot = '[B]{}[/B]\n{}\n\nA Seguire: [B]{}[/B]\n{}'.format(current['name'], current['description'], next['name'], next['description'])
+        current = it.get('currentItem') or {}
+        following = it.get('nextItem') or {}
+        fanart = getUrl(current.get('image') or '')
+        plot = '[B]{}[/B]\n{}\n\nA Seguire: [B]{}[/B]\n{}'.format(
+            current.get('name') or '', current.get('description') or '',
+            following.get('name') or '', following.get('description') or '')
         itemlist.append(item.clone(title=title, fulltitle=title, fanart=fanart, plot=plot, url=url, video_url=url + '.json', action='findvideos'))
     itemlist.sort(key=lambda it: support.channels_order.get(it.fulltitle, 999))
     support.thumb(itemlist, live=True)
@@ -255,7 +257,7 @@ def replay(item):
 def findvideos(item):
     logger.debug()
 
-    res = requests.get(item.video_url).json()
+    res = requests.get(item.video_url, timeout=(5, 10)).json()
 
     if 'first_item_path' in res:
         res = requests.get(getUrl(res['first_item_path'])).json()

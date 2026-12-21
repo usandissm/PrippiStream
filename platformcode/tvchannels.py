@@ -36,45 +36,74 @@ def _live_entry(module, seed):
     return seed.clone(action='live')
 
 
-def load():
-    items, seen = [], set()
-    for provider in PROVIDERS:
+def load(on_update=None):
+    """Refresh independently; a slow guide must not hold back the other broadcasters."""
+    import queue
+    import threading
+    completed = queue.Queue()
+    groups = {}
+
+    def fetch(name):
         try:
-            module = importlib.import_module('channels.%s' % provider)
-            seed = Item(channel=provider, contentType='video')
-            before = len(items)
-            for item in module.live(_live_entry(module, seed)) or []:
-                title = (getattr(item, 'fulltitle', '') or
-                         getattr(item, 'title', '') or '').strip()
-                key = (provider, title.casefold())
-                if not title or key in seen:
-                    continue
-                seen.add(key)
-                item.channel = provider
-                item.action = 'findvideos'
-                item.contentType = 'video'
-                item.thumbnail = _logo(title, getattr(item, 'thumbnail', '') or '')
-                item.fanart = item.thumbnail
-                item.is_live_channel = True
-                item._app_live_provider = True
-                items.append(item)
-            logger.info('[TV] %s: %d dirette' % (provider, len(items) - before))
-            if len(items) > before:
-                _LAST_GOOD[provider] = (time.time(), tuple(value.clone() for value in items[before:]))
+            groups_for_provider = _load_provider(name)
         except Exception as exc:
-            logger.error('[TV] %s: %s' % (provider, str(exc)))
-            saved = _LAST_GOOD.get(provider)
-            if saved and time.time() - saved[0] < _FALLBACK_TTL:
-                reused = 0
-                for value in saved[1]:
-                    title = (value.fulltitle or value.title or '').strip()
-                    key = (provider, title.casefold())
-                    if title and key not in seen:
-                        items.append(value.clone())
-                        seen.add(key)
-                        reused += 1
-                logger.info('[TV] %s: retained %d recent channel entries; playback still resolves fresh' %
-                            (provider, reused))
+            logger.error('[TV] %s: %s' % (name, type(exc).__name__))
+            groups_for_provider = []
+        completed.put((name, groups_for_provider))
+
+    for name in PROVIDERS:
+        threading.Thread(target=fetch, args=(name,), daemon=True).start()
+    deadline = time.monotonic() + 40
+    for _ in PROVIDERS:
+        try:
+            name, values = completed.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            logger.info('[TV] provider timeout: ' + ', '.join(p for p in PROVIDERS if p not in groups))
+            break
+        groups[name] = values
+        if values and on_update:
+            on_update([it for p in PROVIDERS for it in groups.get(p, [])])
+    return [it for p in PROVIDERS for it in groups.get(p, [])]
+
+
+def _load_provider(provider):
+    items, seen = [], set()
+    try:
+        module = importlib.import_module('channels.%s' % provider)
+        seed = Item(channel=provider, contentType='video')
+        before = len(items)
+        for item in module.live(_live_entry(module, seed)) or []:
+            title = (getattr(item, 'fulltitle', '') or
+                     getattr(item, 'title', '') or '').strip()
+            key = (provider, title.casefold())
+            if not title or key in seen:
+                continue
+            seen.add(key)
+            item.channel = provider
+            item.action = 'findvideos'
+            item.contentType = 'video'
+            item.thumbnail = _logo(title, getattr(item, 'thumbnail', '') or '')
+            item.fanart = item.thumbnail
+            item.is_live_channel = True
+            item._app_live_provider = True
+            items.append(item)
+        logger.info('[TV] %s: %d dirette' % (provider, len(items) - before))
+        if len(items) > before:
+            _LAST_GOOD[provider] = (time.time(), tuple(value.clone() for value in items[before:]))
+    except Exception as exc:
+        logger.error('[TV] %s: %s' % (provider, type(exc).__name__))
+        saved = _LAST_GOOD.get(provider)
+        if saved and time.time() - saved[0] < _FALLBACK_TTL:
+            reused = 0
+            for value in saved[1]:
+                title = (value.fulltitle or value.title or '').strip()
+                key = (provider, title.casefold())
+                if title and key not in seen:
+                    items.append(value.clone())
+                    seen.add(key)
+                    reused += 1
+            logger.info('[TV] %s: retained %d recent channel entries; playback still resolves fresh' %
+                        (provider, reused))
     return items
 
 

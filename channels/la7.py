@@ -49,22 +49,44 @@ def mainlist(item):
     return locals()
 
 
-def live(item):
-    la7live_item = item.clone(title=support.typo('La7', 'bold'), fulltitle='La7', url= host + '/dirette-tv', action='findvideos', forcethumb = True, no_return=True)
-    la7dlive_item = item.clone(title=support.typo('La7Cinema', 'bold'), fulltitle='La7d', url= host + '/live-la7cinema', action='findvideos', forcethumb = True, no_return=True)
-    json_data = json.loads(httptools.downloadpage("https://www.la7.it/sites/default/files/la7_app_home_smarttv.json").data)
-    if "fascia_dirette" in json_data:
-        if 'la7' in json_data["fascia_dirette"]:
-            titolo = json_data["fascia_dirette"]["la7"].get("titolo","")
-            la7live_item.plot = support.typo(titolo, 'bold') + " - " + json_data["fascia_dirette"]["la7"].get("descrizione","")
-            la7live_item.fanart = json_data["fascia_dirette"]["la7"]["url_locandina"]
+_LIVE_ROOT = 'https://www.la7play.it/dirette/'
 
-        if 'la7d' in json_data["fascia_dirette"]:
-            titolo = json_data["fascia_dirette"]["la7d"].get("titolo","")
-            la7dlive_item.plot = support.typo(titolo, 'bold') + " - " + json_data["fascia_dirette"]["la7d"].get("descrizione","")
-            la7dlive_item.fanart = json_data["fascia_dirette"]["la7d"]["url_locandina"]
-    itemlist = [la7live_item, la7dlive_item]
-    return support.thumb(itemlist, live=True)
+
+def live(item):
+    la7live_item = item.clone(title=support.typo('La7', 'bold'), fulltitle='La7', url= _LIVE_ROOT + 'la7', action='findvideos', forcethumb = True, no_return=True)
+    la7dlive_item = item.clone(title=support.typo('La7Cinema', 'bold'), fulltitle='La7d', url= _LIVE_ROOT + 'la7-cinema', action='findvideos', forcethumb = True, no_return=True)
+    # The guide is optional and populated independently by Live EPG.
+    return support.thumb([la7live_item, la7dlive_item], live=True)
+
+
+def _live_video(item, page):
+    import re
+    from urllib.parse import urlsplit
+    origin = 'https://www.la7play.it'
+    http_headers = {'User-Agent': headers['user-agent'], 'Origin': origin, 'Referer': page}
+    with urllib_request.urlopen(urllib_request.Request(page, headers=http_headers), timeout=10) as response:
+        body = response.read().decode('utf-8').replace(chr(92) + '"', '"').replace(chr(92) + '/', '/')
+    for match in re.finditer(r'"configurazionePlayer"\s*:\s*\{', body):
+        try:
+            cfg = json.JSONDecoder().raw_decode(body[match.end()-1:])[0]
+        except ValueError:
+            continue
+        manifest = next((v for v in (cfg.get('mainLiveUrl') or '').split('|')
+                         if v.startswith('https://') and urlsplit(v).path.lower().endswith('.mpd')), '')
+        endpoint = cfg.get('drmTokenEndpoint') or ''
+        license_url = dict(v.split('|', 1) for v in (cfg.get('drmLicenseServer') or '').split(';')
+                           if '|' in v).get(DRM, '')
+        if not (manifest and endpoint.startswith('https://svc-01.la7play.it/DRM/')
+                and license_url.startswith('https://la7.prod.conax.cloud/')):
+            continue
+        with urllib_request.urlopen(urllib_request.Request(endpoint, headers=http_headers), timeout=8) as response:
+            token = json.load(response).get('preAuthToken')
+        if not token:
+            return []
+        license_key = license_url + '|' + urlencode(dict(http_headers, preAuthorization=token)) + '|R{SSM}|'
+        return [item.clone(title='Direct', server='directo', action='play', url=manifest,
+                           manifest='mpd', drm=DRM, license=license_key)]
+    return []
 
 
 def replay_channels(item):
@@ -446,6 +468,10 @@ def findvideos(item):
             if it.fulltitle == item.livefilter:
                 item = it
                 break
+    page = {host + '/dirette-tv': _LIVE_ROOT + 'la7',
+            host + '/live-la7cinema': _LIVE_ROOT + 'la7-cinema'}.get(item.url, item.url)
+    if page in (_LIVE_ROOT + 'la7', _LIVE_ROOT + 'la7-cinema'):
+        return _live_video(item, page)
     data = support.match(item).data
 
     url = support.match(data, patron=r'''["]?dash["]?\s*:\s*["']([^"']+)["']''').match

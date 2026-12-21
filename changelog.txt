@@ -1,3 +1,9 @@
+## 2.0.12
+Novità dell’aggiornamento
+
+- Ripristinate diverse dirette nella riga TV.
+- I canali disponibili possono comparire senza attendere i servizi più lenti.
+
 ## 2.0.11
 Novità dell’aggiornamento
 
