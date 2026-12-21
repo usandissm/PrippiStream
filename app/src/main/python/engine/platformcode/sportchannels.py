@@ -1188,8 +1188,17 @@ def _parse_sky_backend():
 def _parse_tv_backend():
     """Dirette gratuite ufficiali Rai/Mediaset/La7/Discovery (logica S4Me)."""
     from platformcode import tvchannels
+    def publish(items):
+        cache = _mem_cache['tv']
+        if not cache['data'] or time.time() - cache['ts'] >= _CACHE_TTL or len(items) > len(cache['data']):
+            cache.update(data=_tv_cards(items), ts=time.time())
+
+    return _tv_cards(tvchannels.load(on_update=publish))
+
+
+def _tv_cards(items):
     channels = []
-    for index, item in enumerate(tvchannels.load()):
+    for index, item in enumerate(items):
         try:
             channels.append({
                 'title': item.fulltitle or item.title,

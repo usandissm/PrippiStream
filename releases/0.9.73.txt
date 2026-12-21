@@ -1,0 +1,2 @@
+• Ripristinate diverse dirette TV e velocizzato il caricamento della riga, anche quando un servizio non risponde.
+• Scorrimento più fluido sulla timeline P2P: la riproduzione si sposta solo quando termini la selezione.

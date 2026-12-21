@@ -266,7 +266,10 @@ open class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun nextPlaybackGeneration(): Long = playbackGeneration.incrementAndGet()
+    private fun nextPlaybackGeneration(): Long {
+        cancelTorrentScrub()
+        return playbackGeneration.incrementAndGet()
+    }
     private fun nextAsyncOperationGeneration(): Long = asyncOperationGeneration.incrementAndGet()
 
     private fun isPlaybackGenerationActive(generation: Long): Boolean =
@@ -639,6 +642,10 @@ open class PlayerActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && torrentScrub.target != null) {
+            cancelTorrentScrub()
+            scheduleTelevisionControlsHide()
+        }
         if (hasFocus && !downloadPreparationMode) enterImmersiveMode()
     }
 
@@ -706,6 +713,7 @@ open class PlayerActivity : ComponentActivity() {
 
     private fun seekBy(deltaMs: Long): Boolean {
         val current = player ?: return false
+        cancelTorrentScrub()
         if (isChannelPlayback() && !canUseLiveTimeline()) return false
         if (!current.isCurrentMediaItemSeekable) return false
         val duration = current.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
@@ -722,12 +730,60 @@ open class PlayerActivity : ComponentActivity() {
         return true
     }
 
+    private val torrentScrub = TorrentScrub()
+    private val commitTorrentScrub = Runnable {
+        val target = torrentScrub.take() ?: return@Runnable
+        val current = player ?: return@Runnable
+        if (torrentRuntime != null && activityStarted && !isFinishing && !isDestroyed &&
+            current.isCurrentMediaItemSeekable && current.duration > 0) {
+            seekTimeline(target.coerceAtMost(current.duration))
+            AppDiagnostics.event("torrent_timeline_commit target_ms=$target")
+        }
+        refreshTelevisionTimeline()
+        scheduleTelevisionControlsHide()
+    }
+
+    private fun cancelTorrentScrub() {
+        controlsHandler.removeCallbacks(commitTorrentScrub)
+        torrentScrub.cancel()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && torrentScrub.release(event.keyCode)) {
+            if (event.isCanceled) {
+                cancelTorrentScrub()
+                scheduleTelevisionControlsHide()
+            } else {
+                controlsHandler.postDelayed(commitTorrentScrub, 350L)
+            }
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && torrentScrub.target != null &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (handleTimelineRemoteKey(event.keyCode, event)) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun handleTimelineRemoteKey(keyCode: Int, event: KeyEvent): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN) return false
         val delta = when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> -10_000L
             KeyEvent.KEYCODE_DPAD_RIGHT -> 10_000L
             else -> return false
+        }
+        val active = player
+        if (torrentScrub.target != null && (active == null || !active.isCurrentMediaItemSeekable || active.duration <= 0)) {
+            cancelTorrentScrub()
+            return true
+        }
+        if (torrentRuntime != null && active != null && active.isCurrentMediaItemSeekable && active.duration > 0) {
+            controlsHandler.removeCallbacks(commitTorrentScrub)
+            controlsHandler.removeCallbacks(hideTelevisionControls)
+            val target = torrentScrub.move(keyCode, active.currentPosition, delta, active.duration)
+            televisionPositionView?.text = formatPlaybackTime(target)
+            televisionSeekBar?.let { it.progress = (target * it.max / active.duration).toInt() }
+            return true
         }
         controlsHandler.removeCallbacks(hideTelevisionControls)
         val handled = seekBy(delta)
@@ -1104,6 +1160,7 @@ open class PlayerActivity : ComponentActivity() {
                                 }
 
                                 override fun onStartTrackingTouch(bar: SeekBar) {
+                                    cancelTorrentScrub()
                                     televisionSeeking = true
                                     controlsHandler.removeCallbacks(hideTelevisionControls)
                                 }
@@ -1320,6 +1377,7 @@ open class PlayerActivity : ComponentActivity() {
                                         }
 
                                         override fun onStartTrackingTouch(bar: SeekBar) {
+                                            cancelTorrentScrub()
                                             televisionSeeking = true
                                             controlsHandler.removeCallbacks(hideTelevisionControls)
                                         }
@@ -1596,7 +1654,7 @@ open class PlayerActivity : ComponentActivity() {
         val available = current?.isCurrentMediaItemSeekable == true && duration != null
         televisionTimelineView?.visibility = if (available) View.VISIBLE else View.GONE
         if (!available || duration == null || televisionSeeking) return
-        val position = current.currentPosition.coerceIn(0L, duration)
+        val position = (torrentScrub.target ?: current.currentPosition).coerceIn(0L, duration)
         televisionPositionView?.text = timelinePositionLabel(position, duration)
         if (livePlayback && current.isPlaying) televisionStateView?.text =
             if (LiveTimeshiftPolicy.behind(position, liveEdgePosition(duration)) > LiveTimeshiftPolicy.LIVE_TOLERANCE_MS)
@@ -1626,7 +1684,7 @@ open class PlayerActivity : ComponentActivity() {
     }
 
     private fun scheduleTelevisionControlsHide() {
-        if (downloadPreparationMode || televisionSeeking) return
+        if (downloadPreparationMode || televisionSeeking || torrentScrub.target != null) return
         controlsHandler.removeCallbacks(hideTelevisionControls)
         if (player?.isPlaying == true) {
             controlsHandler.postDelayed(hideTelevisionControls, 5_000)
@@ -2476,6 +2534,7 @@ open class PlayerActivity : ComponentActivity() {
                         return super.onKeyDown(keyCode, event)
                     }
                     if (liveRowItems.length() > 1) switchLiveChannel(-1)
+                    else if (torrentRuntime != null) handleTimelineRemoteKey(keyCode, event)
                     else seekBy(-10_000)
                     setTelevisionControlsVisible(true)
                     return true
@@ -2485,6 +2544,7 @@ open class PlayerActivity : ComponentActivity() {
                         return super.onKeyDown(keyCode, event)
                     }
                     if (liveRowItems.length() > 1) switchLiveChannel(1)
+                    else if (torrentRuntime != null) handleTimelineRemoteKey(keyCode, event)
                     else seekBy(10_000)
                     setTelevisionControlsVisible(true)
                     return true
@@ -3126,13 +3186,35 @@ open class PlayerActivity : ComponentActivity() {
 
                     private fun watchTorrentStalls() {
                         startupHandler.postDelayed(object : Runnable {
+                            private var lastSample = android.os.SystemClock.elapsedRealtime()
+                            private var lastFrames = 0
+                            private var lastPosition = current.currentPosition
+                            private var initial = true
                             override fun run() {
                                 if (playbackGeneration.get()!=generation || player!==current || isFinishing || isDestroyed ||
                                     current.playbackState==Player.STATE_ENDED || current.playerError!=null) return
                                 val buffering=current.playbackState==Player.STATE_BUFFERING
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastSample >= 10_000) {
+                                    val counters = current.videoDecoderCounters
+                                    counters?.ensureUpdated()
+                                    val frames = counters?.renderedOutputBufferCount ?: -1
+                                    val position = current.currentPosition
+                                    if (activityStarted && current.playWhenReady &&
+                                        (initial || buffering || position == lastPosition || frames == lastFrames)) {
+                                        AppDiagnostics.event("torrent_progress state=${current.playbackState} playing=${current.isPlaying} " +
+                                            "position_ms=$position previous_ms=$lastPosition buffer_ms=${current.totalBufferedDuration} " +
+                                            "frames=$frames previous_frames=$lastFrames dropped=${counters?.droppedBufferCount} seeking=$seeking")
+                                        initial = false
+                                    }
+                                    lastFrames = frames
+                                    lastPosition = position
+                                    lastSample = now
+                                }
                                 if (!buffering && current.playbackState==Player.STATE_READY) seeking=false
                                 if (autoQuality.tick(android.os.SystemClock.elapsedRealtime(),buffering,
-                                        activityStarted && current.playWhenReady && !seeking && qualitySwitch==null &&
+                                        activityStarted && current.playWhenReady && !seeking && !televisionSeeking &&
+                                            torrentScrub.target == null && qualitySwitch==null &&
                                             alternativeQualityDialog?.isShowing!=true &&
                                             current.playbackSuppressionReason==Player.PLAYBACK_SUPPRESSION_REASON_NONE) &&
                                     autoLowerTorrentQuality(current,currentRequest,true)) {
@@ -3485,7 +3567,10 @@ open class PlayerActivity : ComponentActivity() {
                         if (!isPlaybackGenerationActive(generation) || player !== current)return
                         if(manifest=="torrent"){
                             ExperimentalTorrentAccess.sourceDecoded(url,current.videoSize.width,current.videoSize.height)
-                            if(!rendered)watchTorrentStalls()
+                            if(!rendered) {
+                                AppDiagnostics.event("torrent_first_frame elapsed_ms=${android.os.SystemClock.elapsedRealtime()-livePreparedAt}")
+                                watchTorrentStalls()
+                            }
                         }
                         else if (offlineDownloadKey.isBlank() && !isChannelPlayback() && !downloadPreparationMode &&
                             contentJson.isNotBlank()) {
@@ -4221,6 +4306,7 @@ open class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        cancelTorrentScrub()
         timelinePreview?.suspend()
         val pictureInPictureClosed =
             pictureInPictureSessionActive || isInPictureInPictureMode

@@ -1080,6 +1080,8 @@ def _refresh_live_background():
     def refresh_one(row_key):
         try:
             fresh = sportchannels._PARSERS[row_key]()
+            if row_key == 'tv' and not fresh:
+                return
             if fresh is not None:
                 sportchannels._mem_cache[row_key]['data'] = fresh
                 sportchannels._mem_cache[row_key]['ts'] = time.time()
@@ -1116,6 +1118,8 @@ def _refresh_live_background():
         with _LIVE_LOCK:
             _LIVE_LOADING = False
             _LIVE_REFRESHED_AT = time.time()
+            if not sportchannels.get_channels('tv'):
+                _LIVE_REFRESHED_AT -= sportchannels._CACHE_TTL - 60
 
 
 def live_rows():
