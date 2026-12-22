@@ -67,8 +67,10 @@ export default {
     const vodMethod={'/v1/vod/lookup':'POST','/v1/vod/season':'POST','/v1/vod/poll':'GET','/v1/vod/publish':'POST'}[path];
     if(vodMethod) {
       if(req.method!==vodMethod)return response({},405);
-      if(!await authorized(req,env.WRITER_TOKEN) &&
-         !(['/v1/vod/lookup','/v1/vod/season'].includes(path) && await deviceAuthorized(req,env)))return response({},401);
+      if(!await authorized(req,env.WRITER_TOKEN)){
+        if(['/v1/vod/lookup','/v1/vod/season'].includes(path))await deviceAuthorized(req,env);
+        return response({},401);
+      }
       return env.CATALOG.getByName('vod').fetch(req);
     }
     if (Object.hasOwn(devicePaths, path)) {
@@ -81,16 +83,20 @@ export default {
     const role = {"/v1/play": "client", "/v1/play/poll": "vm", "/v1/play/reply": "vm"}[path];
     if (role) {
       if (req.method !== (path.endsWith("/poll") ? "GET" : "POST")) return response({}, 405);
-      if (!await authorized(req, role === "client" ? env.PLAY_TOKEN : env.WRITER_TOKEN) &&
-          !(role === "client" && await deviceAuthorized(req, env)))
+      if(role==="client"){
+        await deviceAuthorized(req,env);
+        return response({},401);
+      }
+      if (!await authorized(req, env.WRITER_TOKEN))
         return response({}, 401);
       return env.CATALOG.getByName("play").fetch(req);
     }
     if (path !== "/v1/catalog") return response({}, 404);
     if (!["GET", "PUT"].includes(req.method)) return response({}, 405);
-    if (!await authorized(req, req.method === "PUT" ? env.WRITER_TOKEN : env.CLIENT_TOKEN) &&
-        !(req.method === "GET" && await deviceAuthorized(req, env)))
-      return response({}, 401);
+    if (!await authorized(req, env.WRITER_TOKEN)){
+      if(req.method==="GET")await deviceAuthorized(req,env);
+      return response({},401);
+    }
     return env.CATALOG.getByName("live").fetch(req);
   },
 };

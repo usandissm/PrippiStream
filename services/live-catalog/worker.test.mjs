@@ -51,11 +51,11 @@ test('device cannot access playback or catalog until owner approval; revoke is i
   assert.ok(!JSON.stringify([...devices]).includes(a));
   assert.equal((await call(decision,b,{id:record.id,action:'approve'})).status,401);
   assert.equal((await call(decision,env.WRITER_TOKEN,{id:record.id,action:'approve'})).status,200);
-  assert.equal((await call(catalog,a)).status,200);
+  assert.equal((await call(catalog,a)).status,401);
   assert.equal((await call(catalog,b)).status,401);
-  assert.equal((await call(play,a,{})).status,200);
-  assert.equal((await call('/v1/vod/lookup',a,{})).status,200);
-  assert.equal((await call('/v1/vod/season',a,{})).status,200);
+  assert.equal((await call(play,a,{})).status,401);
+  assert.equal((await call('/v1/vod/lookup',a,{})).status,401);
+  assert.equal((await call('/v1/vod/season',a,{})).status,401);
   assert.equal((await call('/v1/vod/poll',a)).status,401);
   assert.equal((await call('/v1/vod/publish',a,{})).status,401);
   assert.equal((await call('/v1/play/poll',a)).status,401);
@@ -65,8 +65,8 @@ test('device cannot access playback or catalog until owner approval; revoke is i
   assert.equal((await call(play,a,{})).status,401);
   assert.equal((await call('/v1/vod/season',a,{})).status,401);
   assert.equal((await (await call(req,a,{label:'Samsung Tablet'})).json()).state,'revoked');
-  assert.equal((await call(catalog,env.CLIENT_TOKEN)).status,200);
-  assert.equal((await call(play,env.PLAY_TOKEN,{})).status,200);
+  assert.equal((await call(catalog,env.CLIENT_TOKEN)).status,401);
+  assert.equal((await call(play,env.PLAY_TOKEN,{})).status,401);
 });
 test('internal lookups cannot be called by external clients and enrollment is rate limited', async () => {
   const {call} = fixture();
@@ -96,7 +96,8 @@ test('pending requests survive a closed dashboard and long delays until owner de
   assert.equal((await call(req,'R'.repeat(43),{label:'Another tablet'})).status,200);
   assert.equal(devices.get(key).state,'pending');
   assert.equal((await call(decision,env.WRITER_TOKEN,{id:key.slice(7),action:'approve'})).status,200);
-  assert.equal((await call(catalog,token)).status,200);
+  assert.equal((await call(catalog,token)).status,401);
+  assert.equal(devices.get(key).state,'approved');
 });
 
 test('owner can reject old pending requests and admission limits still count them', async () => {

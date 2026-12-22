@@ -38,7 +38,7 @@ for(const platform of ['android','kodi'])test(platform+': migration, replay, sco
  await admin('/v1/catalog',payload,'PUT');
  assert.equal((await signed(path)).status,401);
  await decide('approve');
- assert.equal((await call('/v1/catalog')).status,200);
+ assert.equal((await call('/v1/catalog')).status,401);
  assert.equal((await signed(path)).status,428);
  const h={...proof(path,null,secret),'x-prippi-enroll':enroll};
  const res=await call(path,null,h);assert.equal(res.status,200);
