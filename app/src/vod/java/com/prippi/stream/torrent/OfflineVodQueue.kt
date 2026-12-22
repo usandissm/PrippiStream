@@ -16,7 +16,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /** Separate private storage; legacy download DB and files are never written here. */
-internal class OfflineVodQueue private constructor(context:Context) {
+internal class OfflineVodQueue private constructor(private val context:Context) {
     private val root=File(context.noBackupFilesDir,"offline-vod-v1")
     private val db=AtomicFile(File(root,"jobs.json"))
     private val executor=Executors.newSingleThreadExecutor{r->Thread(r,"PrippiOfflineVod").apply{isDaemon=true}}
@@ -162,7 +162,7 @@ internal class OfflineVodQueue private constructor(context:Context) {
             if(!wants(key))throw InterruptedDownload()
             val dir=directory(key).apply{mkdirs()}
             val meta=AtomicFile(File(root,"$key.torrent-meta"))
-            val magnet=task.getString("magnet")
+            val magnet=SelectedVod.resolve(context,task.getString("magnet"))
             val expected=TorrentSourcePolicy.sourceId(magnet) ?: throw DownloadIssue("Sorgente non valida")
             val settings=SettingsPack().connectionsLimit(40).activeDownloads(1).activeSeeds(0)
                 .activeLimit(1).uploadRateLimit(128*1024)

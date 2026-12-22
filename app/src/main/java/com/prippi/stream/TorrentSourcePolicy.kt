@@ -2,7 +2,9 @@ package com.prippi.stream
 
 /** Local metadata rules only. No tracker contact or shared health assumptions. */
 object TorrentSourcePolicy {
+    val reference=Regex("prippivod:[?]key=(movie|tv):([1-9][0-9]{0,9}):([0-9]{1,2}):([0-9]{1,3}):([0-9a-f]{32})(?:&prippi_s=[0-9]{1,2}&prippi_e=[0-9]{1,3})?")
     fun sourceId(uri:String):String? {
+        if(uri.startsWith("prippivod:"))return reference.matchEntire(uri)?.let{"ref:"+it.groupValues[5]}
         if(!uri.startsWith("magnet:?") || uri.length>8192 || uri.any{it.isWhitespace()})return null
         val hashes=runCatching{TorrentStreamPolicy.queryValues(uri,"xt")}.getOrNull() ?: return null
         val v1=mutableSetOf<String>();val v2=mutableSetOf<String>()

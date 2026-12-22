@@ -38,6 +38,7 @@ object LiveDeviceAccess {
             conn.readTimeout = 5000
             conn.setRequestProperty("User-Agent", "PrippiStream-Live/1.0")
             conn.setRequestProperty("Authorization", "Bearer $token")
+            if(request) conn.setRequestProperty("X-Prippi-Enroll", DeviceProof.enrollment())
             if (request) {
                 conn.requestMethod = "POST"
                 conn.doOutput = true

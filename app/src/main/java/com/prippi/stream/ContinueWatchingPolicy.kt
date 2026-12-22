@@ -18,7 +18,7 @@ internal object ContinueWatchingPolicy {
     fun cleanMetadata(rawJson: String): String = runCatching {
         fun temporary(value:String):Boolean {
             val v=value.trim()
-            if(v.startsWith("magnet:",true) || v.startsWith("file:",true) || v.startsWith("content:",true))return true
+            if(v.startsWith("prippivod:",true) || v.startsWith("magnet:",true) || v.startsWith("file:",true) || v.startsWith("content:",true))return true
             if(!v.startsWith("http://",true) && !v.startsWith("https://",true))return false
             val path=v.substringBefore('?').substringBefore('#')
             return signedQuery.containsMatchIn(v.substringAfter('?',"")) ||

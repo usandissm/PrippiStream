@@ -1,0 +1,3 @@
+• Migliorata la sicurezza degli accessi e delle sorgenti.
+• Migrazione automatica per i dispositivi già autorizzati, senza nuova richiesta.
+• Catalogo delle qualità alternative più leggero.

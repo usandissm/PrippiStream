@@ -47,7 +47,8 @@ class LiveCatalogTest(unittest.TestCase):
         self.assertEqual('iptv_vm', item['kind'])
         self.assertEqual(channel['id'], item['par'])
 
-    def test_pending_device_keeps_existing_access_until_approval(self):
+    @patch('platformcode.live_proof.sign', return_value='1'*512)
+    def test_pending_device_keeps_existing_access_until_approval(self, signer):
         pending = self.data / 'live-device.pending.token'
         active = self.data / 'live-device.token'
         pending.write_text('B' * 43, encoding='ascii')
@@ -64,6 +65,7 @@ class LiveCatalogTest(unittest.TestCase):
             opener.return_value.open.side_effect = None
             catalog._refresh()
         self.assertFalse(pending.exists())
+        self.assertIn('/v2/catalog', signer.call_args.args[0])
         self.assertEqual('B' * 43, slot.play_token())
 
 

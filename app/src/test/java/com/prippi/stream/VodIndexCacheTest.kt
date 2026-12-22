@@ -6,6 +6,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VodIndexCacheTest {
+    @Test fun v2StoresOnlyHandlesAndBindsEachEpisode() {
+        val source=row().put("ref","d".repeat(32))
+        val result=VodIndexPayload.parse(query(),payload(JSONArray().put(source)).put("version",2),now).single()
+        assertFalse(result.toString().contains("btih"))
+        assertFalse(result.has("label"))
+        val ref=result.getString("magnet")
+        assertEquals("ref:"+"d".repeat(32),TorrentSourcePolicy.sourceId(ref+"&prippi_s=2&prippi_e=3"))
+        assertNull(TorrentSourcePolicy.sourceId(ref+"&tr=bad"))
+        val restored=VodIndexPayload.parse(query(),payload(JSONArray().put(result)).put("version",2),now)
+        assertEquals(ref,restored.single().getString("magnet"))
+    }
     private val now=1_000_000L
     private fun query()=JSONObject().put("type","tv").put("tmdb","123").put("season",2)
     private fun row(ep:Int=3)=JSONObject().put("type","tv").put("tmdb","123").put("season",2).put("episode",ep)

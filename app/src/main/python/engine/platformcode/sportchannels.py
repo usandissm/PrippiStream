@@ -1785,6 +1785,10 @@ def daddy_listitem(item):
 def _resolve_daddy_url(item):
     """Resolve the channel's DaddyLive feed to (url, referer): its own id when
     kind='daddy', else the mapped fallback id.  None if no daddy feed."""
+    from platformcode.live_proof import selected
+    item = selected(item)
+    if item is None:
+        return None
     kind = getattr(item, 'sport_kind', '')
     par = getattr(item, 'sport_par', '')
     code = par if kind == 'daddy' else _DADDY_FALLBACK.get(par)
@@ -1921,6 +1925,10 @@ def resolve_listitem(item):
     to freeshot if it fails and a fallback code exists.  Returns a ListItem or
     None.
     """
+    from platformcode.live_proof import selected
+    item = selected(item)
+    if item is None:
+        return None
     kind = getattr(item, 'sport_kind', '')
     par = getattr(item, 'sport_par', '')
     title = item.fulltitle or item.title or par
@@ -1991,6 +1999,10 @@ def resolve_listitem(item):
 
 def resolve_validated_listitem(item):
     """Resolve esclusivamente la sorgente ammessa dal probe corrente."""
+    from platformcode.live_proof import selected
+    item = selected(item)
+    if item is None:
+        return None
     route = getattr(item, 'sport_validated_route', '')
     code = getattr(item, 'sport_validated_code', '')
     par = getattr(item, 'sport_par', '')

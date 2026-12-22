@@ -12,6 +12,23 @@ object VodIndexPayload {
         require(VodCachePolicy.key(type,id,season)!=null)
         val raw=data.optJSONArray("releases") ?: return emptyList()
         require(raw.length()<=200)
+        if(data.optInt("version")==2) {
+            val result=linkedMapOf<String,JSONObject>()
+            for(i in 0 until raw.length()) {
+                val r=raw.optJSONObject(i) ?: continue
+                val episode=r.optInt("episode",-1);val ref=r.optString("ref")
+                if(r.optString("type")!=type || r.optString("tmdb")!=id || r.optInt("season",-1)!=season ||
+                    (if(type=="tv") episode !in 1..999 else episode!=0) ||
+                    r.optInt("height") !in setOf(1080,2160) || !Regex("[0-9a-f]{32}").matches(ref))continue
+                val row=JSONObject().put("type",type).put("tmdb",id).put("season",season)
+                    .put("episode",episode).put("ref",ref).put("height",r.getInt("height"))
+                    .put("magnet","prippivod:?key=$type:$id:$season:$episode:$ref")
+                for(k in listOf("hdr","hevc","av1","dolby_vision","hdr10plus"))row.put(k,r.optBoolean(k))
+                for(k in listOf("codec","dynamic_range"))row.put(k,r.optString(k).takeIf{Regex("[a-z0-9_]{1,16}").matches(it)}?:"unknown")
+                result[ref]=row
+            }
+            return result.values.toList()
+        }
         val rows=mutableListOf<ForumReleaseParser.Release>()
         for(i in 0 until raw.length()) {
             val r=raw.optJSONObject(i) ?: continue

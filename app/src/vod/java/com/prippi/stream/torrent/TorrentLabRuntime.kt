@@ -108,8 +108,9 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
         report(Status(Phase.DISCOVERY))
         session.start(params)
         live()
-        val info = if (source.startsWith("magnet:?")) {
-            val bytes = session.fetchMagnet(source, 25, dir) ?: throw IOException("Metadati non disponibili entro 25 secondi")
+        val selectedUri=SelectedVod.resolve(context,source)
+        val info = if (selectedUri.startsWith("magnet:?")) {
+            val bytes = session.fetchMagnet(selectedUri, 25, dir) ?: throw IOException("Metadati non disponibili entro 25 secondi")
             live()
             TorrentInfo(bytes)
         } else {

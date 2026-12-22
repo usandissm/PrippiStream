@@ -76,7 +76,9 @@ class ManagedLiveTest(unittest.TestCase):
                      _validated_route='managed'),
                 dict(title='Sky Cinema Uno FHD', kind='daddycode', par='2'),
                 dict(title='Sky Cinema Uno +1', kind='daddycode', par='3')]
-        with patch.object(sport, 'get_channels', return_value=rows), \
+        for row in rows:
+            row['_catalog_id'] = row['par']
+        with patch('platformcode.live_catalog.online_rows', return_value=rows), \
                 patch.object(sport, 'row_ready', return_value=True):
             return sport.build_items('sky')
 

@@ -3401,7 +3401,7 @@ open class PlayerActivity : ComponentActivity() {
                             val chain = generateSequence<Throwable>(error) { it.cause }
                                 .take(6).joinToString(" | ") { cause ->
                                     val detail = cause.message.orEmpty()
-                                        .replace(Regex("(?i)(?:https?://|magnet:|file://)\\S+"), "[source]")
+                                        .replace(Regex("(?i)(?:https?://|prippivod:|magnet:|file://)\\S+"), "[source]")
                                         .replace(Regex("[\\r\\n]+"), " ").take(240)
                                     "${cause.javaClass.simpleName}:$detail"
                                 }

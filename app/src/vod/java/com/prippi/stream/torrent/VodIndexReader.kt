@@ -28,11 +28,12 @@ class VodIndexReader private constructor(private val context:Context) {
     private val retry=ConcurrentHashMap<String,Long>()
     private val decoders=ConcurrentHashMap<String,Boolean>()
     @Volatile private var hdrOutputs=emptySet<Int>()
-    private val disk=AtomicFile(File(context.noBackupFilesDir,"vod-index-v1.json"))
+    private val disk=AtomicFile(File(context.noBackupFilesDir,"vod-index-v2.json"))
     private val io=ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,ArrayBlockingQueue(32),
         {r->Thread(r,"PrippiVodCache").apply{isDaemon=true}},ThreadPoolExecutor.AbortPolicy())
     init {
         io.execute {
+            AtomicFile(File(context.noBackupFilesDir,"vod-index-v1.json")).delete()
             load()
             runCatching {
                 val codecs=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
@@ -190,11 +191,11 @@ class VodIndexReader private constructor(private val context:Context) {
         val k=key(q) ?: return
         val previous=entry(k)
         val token=token() ?: run{android.util.Log.i("PrippiVod","refresh key=$k access=missing");retryLater(k);return}
-        val conn=URL("https://prippistream-live.prippistream-profiles.workers.dev/v1/vod/season").openConnection() as HttpURLConnection
+        val conn=URL("https://prippistream-live.prippistream-profiles.workers.dev/v2/vod/season").openConnection() as HttpURLConnection
         try {
             conn.instanceFollowRedirects=false;conn.connectTimeout=2500;conn.readTimeout=3500
             conn.requestMethod="POST";conn.doOutput=true
-            conn.setRequestProperty("Authorization","Bearer $token");conn.setRequestProperty("Content-Type","application/json")
+            DeviceProof.sign(conn,token,q.toString());conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("User-Agent","PrippiStream-VOD/1.0")
             conn.outputStream.use{it.write(q.toString().toByteArray())}
             if(conn.responseCode in listOf(401,403)){
@@ -210,6 +211,7 @@ class VodIndexReader private constructor(private val context:Context) {
                 while(true){val n=input.read(buffer);if(n<0)break;check(out.size()+n<=110000);out.write(buffer,0,n)}
                 JSONObject(out.toByteArray().toString(Charsets.UTF_8))
             }
+            require(data.optInt("version")==2)
             val success=data.optLong("last_success")
             val rows=VodIndexPayload.parse(q,data,System.currentTimeMillis())
             // HTTP/parse failures never erase old metadata. A valid empty index
@@ -238,7 +240,7 @@ class VodIndexReader private constructor(private val context:Context) {
                 val e=entries.getJSONObject(i);val q=e.getJSONObject("query");val k=key(q) ?: continue
                 val success=e.optLong("success");if(success>0 && !VodCachePolicy.usable(success,System.currentTimeMillis()))continue
                 val rows=e.getJSONArray("rows");if(rows.length()>200)continue
-                val checked=VodIndexPayload.parse(q,JSONObject().put("mode","preventive").put("queued",false)
+                val checked=VodIndexPayload.parse(q,JSONObject().put("version",2).put("mode","preventive").put("queued",false)
                     .put("last_success",success).put("releases",rows),System.currentTimeMillis())
                 cache[k]=Entry(q,e.optLong("at"),success,checked)
             }
@@ -249,7 +251,7 @@ class VodIndexReader private constructor(private val context:Context) {
         cache.values.sortedByDescending{it.at}.take(VodCachePolicy.MAX_ENTRIES).forEach{e->
             entries.put(JSONObject().put("query",e.query).put("at",e.at).put("success",e.success).put("rows",JSONArray(e.rows)))
         }
-        val bytes=JSONObject().put("version",1).put("entries",entries).toString().toByteArray()
+        val bytes=JSONObject().put("version",2).put("entries",entries).toString().toByteArray()
         if(bytes.size>VodCachePolicy.MAX_BYTES)return
         runCatching {
             val stream=disk.startWrite()

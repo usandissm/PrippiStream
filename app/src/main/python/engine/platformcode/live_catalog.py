@@ -45,7 +45,8 @@ def _refresh():
 
         def fetch(token):
             req = Request(URL, headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'PrippiStream-Live/1.0'})
-            with build_opener(NoRedirect()).open(req, timeout=3) as response:
+            from platformcode.live_proof import open_signed
+            with open_signed(build_opener(NoRedirect()), req, 3) as response:
                 return json.loads(response.read(524289))
 
         pending_name = 'live-device.pending.token'
