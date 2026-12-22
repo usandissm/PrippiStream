@@ -41,12 +41,36 @@ class AccessTests(unittest.TestCase):
         self.catalog = load('live_catalog')
         package = types.ModuleType('platformcode')
         package.live_device_access = self.access
-        self.patch = patch.dict(sys.modules, {'platformcode': package})
+        package.live_proof = load('live_proof')
+        self.patch = patch.dict(sys.modules, {'platformcode': package,
+            'platformcode.live_device_access': self.access, 'platformcode.live_proof': package.live_proof})
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.payload = {'version': 1, 'rules': {}, 'channels': [], 'updated': 'fixture'}
     def write(self, name, token):
         (self.path / name).write_text(token, encoding='ascii')
+
+    def test_bound_device_does_not_downgrade_to_shared_access(self):
+        self.write('live-device.token', 'A' * 43)
+        self.write('live-catalog.token', 'B' * 43)
+        self.assertEqual(self.access.catalog_tokens(), ['A' * 43])
+
+    def test_installation_proof_retry_and_binding(self):
+        import hashlib, hmac
+        token = 'A' * 43
+        self.write('live-device.token', token)
+        opener = Opener(lambda req: self.payload if req.get_header('X-prippi-enroll') else 428)
+        with patch.object(self.catalog,'build_opener',return_value=opener):
+            self.catalog.refresh(reserved=True)
+        first, retry = opener.calls
+        self.assertNotEqual(first.get_header('X-prippi-nonce'),retry.get_header('X-prippi-nonce'))
+        self.assertTrue(retry.full_url.endswith('/v2/catalog'))
+        secret = bytes.fromhex(retry.get_header('X-prippi-enroll'))
+        text = '\n'.join(['GET','/v2/catalog',hashlib.sha256(token.encode()).hexdigest(),
+                         retry.get_header('X-prippi-time'),retry.get_header('X-prippi-nonce'),
+                         hashlib.sha256(b'').hexdigest()])
+        self.assertEqual(hmac.new(secret,text.encode(),hashlib.sha256).hexdigest(),
+                         retry.get_header('X-prippi-proof'))
 
     def test_request_creates_private_identity_and_retries_reuse_it(self):
         opener = Opener(lambda req: {'state': 'pending', 'hint': 'ABCDEF'})

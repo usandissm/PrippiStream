@@ -31,8 +31,9 @@ def token_at(name):
 
 
 def catalog_tokens():
+    active = token_at('live-device.token')
     return list(dict.fromkeys(filter(None, (token_at('live-device.pending.token'),
-        token_at('live-device.token'), token_at('live-catalog.token')))))
+        active or token_at('live-catalog.token')))))
 
 
 def playback_token():
@@ -68,6 +69,8 @@ def communicate(request=False, opener=None):
     headers = {'Authorization': 'Bearer ' + token, 'User-Agent': 'PrippiStream-Live/1.0'}
     body = None
     if request:
+        from platformcode.live_proof import enrollment
+        headers['X-Prippi-Enroll'] = enrollment()
         headers['Content-Type'] = 'application/json'
         body = json.dumps({'label': device_label()}).encode('utf8')
     req = Request(BASE + ('/request' if request else '/status'), data=body, headers=headers)

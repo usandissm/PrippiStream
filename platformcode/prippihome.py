@@ -2285,6 +2285,10 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
     def _check_iptv_device_startup(self):
         """Check cached live candidates from this device without delaying Home."""
         from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
+        from platformcode.live_device_access import token_at
+        if token_at('live-device.token') or token_at('live-device.pending.token'):
+            self._iptv_startup_check_started = True
+            return
         from platformcode.live_iptv_direct_local import probe_on_device
 
         generation = getattr(self, '_play_gen', 0)

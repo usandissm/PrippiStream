@@ -43,6 +43,8 @@ test('device cannot access playback or catalog until owner approval; revoke is i
   assert.equal((await (await call(status,b)).json()).state,'not_requested');
   assert.equal((await call(catalog,a)).status,401);
   assert.equal((await call(play,a,{})).status,401);
+  assert.equal((await call('/v1/vod/lookup',a,{})).status,401);
+  assert.equal((await call('/v1/vod/season',a,{})).status,401);
   assert.equal((await call(admin,a)).status,401);
   const [record] = (await (await call(admin,env.WRITER_TOKEN)).json()).devices;
   assert.equal(record.label,'Samsung Tablet');
@@ -52,11 +54,16 @@ test('device cannot access playback or catalog until owner approval; revoke is i
   assert.equal((await call(catalog,a)).status,200);
   assert.equal((await call(catalog,b)).status,401);
   assert.equal((await call(play,a,{})).status,200);
+  assert.equal((await call('/v1/vod/lookup',a,{})).status,200);
+  assert.equal((await call('/v1/vod/season',a,{})).status,200);
+  assert.equal((await call('/v1/vod/poll',a)).status,401);
+  assert.equal((await call('/v1/vod/publish',a,{})).status,401);
   assert.equal((await call('/v1/play/poll',a)).status,401);
   assert.equal((await call(catalog,a,{},'PUT')).status,401);
   assert.equal((await call(decision,env.WRITER_TOKEN,{id:record.id,action:'revoke'})).status,200);
   assert.equal((await call(catalog,a)).status,401);
   assert.equal((await call(play,a,{})).status,401);
+  assert.equal((await call('/v1/vod/season',a,{})).status,401);
   assert.equal((await (await call(req,a,{label:'Samsung Tablet'})).json()).state,'revoked');
   assert.equal((await call(catalog,env.CLIENT_TOKEN)).status,200);
   assert.equal((await call(play,env.PLAY_TOKEN,{})).status,200);
@@ -67,6 +74,43 @@ test('internal lookups cannot be called by external clients and enrollment is ra
   assert.equal((await call(req,'D'.repeat(43),{label:'Tablet'})).status,429);
   assert.equal((await call('/v1/devices/check','A'.repeat(43))).status,404);
   assert.equal((await call(req,'E'.repeat(43),{label:'https://example.test'})).status,400);
+});
+
+test('pending requests survive a closed dashboard and long delays until owner decision', async () => {
+  const {call,env,devices}=fixture();
+  const token='Q'.repeat(43);
+  assert.equal((await call(req,token,{label:'Offline owner test'})).status,200);
+  const [key,record]=[...devices].find(([key])=>key.startsWith('device:'));
+  // Simulate a request sent a month ago while no admin browser was connected.
+  const requestedAt=Date.now()-31*86400000;
+  devices.set(key,{...record,at:requestedAt});
+  assert.equal((await (await call(status,token)).json()).state,'pending');
+  assert.equal((await call(catalog,token)).status,401);
+  const rows=(await (await call(admin,env.WRITER_TOKEN)).json()).devices;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].at,requestedAt);
+  // Repeated client requests keep the original queue item/date rather than renew it.
+  assert.equal((await (await call(req,token,{label:'Offline owner test'})).json()).state,'pending');
+  assert.equal(devices.get(key).at,requestedAt);
+  // New requests must not prune pending entries left by an absent owner.
+  assert.equal((await call(req,'R'.repeat(43),{label:'Another tablet'})).status,200);
+  assert.equal(devices.get(key).state,'pending');
+  assert.equal((await call(decision,env.WRITER_TOKEN,{id:key.slice(7),action:'approve'})).status,200);
+  assert.equal((await call(catalog,token)).status,200);
+});
+
+test('owner can reject old pending requests and admission limits still count them', async () => {
+  const {call,env,devices}=fixture();
+  for(const c of 'JKL') {
+    assert.equal((await call(req,c.repeat(43),{label:'Pending test'})).status,200);
+  }
+  for(const [key,value] of devices) {
+    if(key.startsWith('device:'))devices.set(key,{...value,at:Date.now()-86400000});
+  }
+  assert.equal((await call(req,'M'.repeat(43),{label:'Fourth same network'})).status,429);
+  const first=(await (await call(admin,env.WRITER_TOKEN)).json()).devices[0];
+  assert.equal((await call(decision,env.WRITER_TOKEN,{id:first.id,action:'revoke'})).status,200);
+  assert.equal((await call(req,'M'.repeat(43),{label:'Fourth same network'})).status,200);
 });
 
 test('managed discoveries publish an opaque id, not the address', () => {

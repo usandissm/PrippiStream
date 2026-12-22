@@ -33,7 +33,8 @@ def _https_grant(key, channel_id, rejected, release, timeout):
                                       'Content-Type': 'application/json',
                                       'User-Agent': 'PrippiStream-Live/1.0'})
     try:
-        with build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
+        from platformcode.live_proof import open_signed
+        with open_signed(build_opener(_NoRedirect()), req, timeout) as response:
             return json.loads(response.read(8193))
     except HTTPError as exc:
         try:

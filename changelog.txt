@@ -1,3 +1,9 @@
+## 2.0.13
+Novità dell’aggiornamento
+
+- Migliorata la sicurezza degli accessi e delle sorgenti.
+- Migrazione automatica per i dispositivi già autorizzati, senza nuova richiesta.
+
 ## 2.0.12
 Novità dell’aggiornamento
 

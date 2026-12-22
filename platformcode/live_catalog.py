@@ -33,7 +33,8 @@ def refresh(reserved=False):
         for token in tokens:
             req = Request(URL, headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'PrippiStream-Live/1.0'})
             try:
-                with build_opener(NoRedirect()).open(req, timeout=3) as r:
+                from platformcode.live_proof import open_signed
+                with open_signed(build_opener(NoRedirect()), req, 3) as r:
                     raw = r.read(524289)
                 if len(raw) > 524288:
                     return
