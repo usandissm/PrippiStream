@@ -227,6 +227,13 @@ object PythonBridge {
         toList(bridge.callAttr("browse_macro_call_json", item.toString()).toString())
 
     /** Schema e valori correnti delle impostazioni visibili dell'addon. */
+    fun reserveDownload(key: String) =
+        Python.getInstance().getModule("download_slots").callAttr("reserve", key).toBoolean()
+
+    fun releaseDownload(key: String) {
+        Python.getInstance().getModule("download_slots").callAttr("release", key)
+    }
+
     fun settingsSchema(): List<JSONObject> =
         toList(bridge.callAttr("settings_schema_json").toString())
 

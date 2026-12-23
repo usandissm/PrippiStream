@@ -19,11 +19,12 @@ import java.util.concurrent.Executors
 internal class OfflineVodQueue private constructor(private val context:Context) {
     private val root=File(context.noBackupFilesDir,"offline-vod-v1")
     private val db=AtomicFile(File(root,"jobs.json"))
-    private val executor=Executors.newSingleThreadExecutor{r->Thread(r,"PrippiOfflineVod").apply{isDaemon=true}}
+    private val executor=Executors.newFixedThreadPool(10){r->Thread(r,"PrippiOfflineVod").apply{isDaemon=true}}
     private val jobs=linkedMapOf<String,JSONObject>()
     private var loaded=false
     @Volatile private var network=false
-    @Volatile private var running:String?=null
+    private val running=mutableSetOf<String>()
+    private val remaining=mutableMapOf<String,Long>()
     private val retired=mutableSetOf<String>()
 
     private fun load() {
@@ -74,7 +75,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
             val bytes=row.optLong("done")
             val status=when {
                 done && !available->"error"
-                row.optString("status")=="downloading" && running!=key->"queued"
+                row.optString("status")=="downloading" && key !in running->"queued"
                 else->row.optString("status")
             }
             DownloadEntry(key,item.title,if(item.isEpisode)item.continueWatchingTitle else "",item.posterUrl,
@@ -82,7 +83,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
                 if(height==2160)"4K · 2160p" else "Full HD · 1080p",
                 if(done && !available)"File non disponibile" else row.optString("error"),
                 item.continueWatchingKey,item.season,item.episode,bytes,row.getJSONObject("item").toString(),
-                offlineAvailable=available,expectedBytes=total,speedBytesPerSecond=if(running==key)row.optLong("speed") else 0)
+                offlineAvailable=available,expectedBytes=total,speedBytesPerSecond=if(key in running)row.optLong("speed") else 0)
         }
     }
     @Synchronized fun pause(key:String) {
@@ -98,7 +99,9 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
     @Synchronized fun remove(key:String) {
         load();val row=jobs.remove(key) ?: return
         try{persist()}catch(e:Exception){jobs[key]=row;throw e}
-        retired.add(key)
+        if(key in running) retired.add(key) else cleanFiles(key)
+    }
+    private fun cleanFiles(key:String) {
         executor.execute {
             runCatching { directory(key).deleteRecursively(); AtomicFile(File(root,"$key.torrent-meta")).delete() }
             synchronized(this){retired.remove(key)}
@@ -132,17 +135,40 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
     }
     @Synchronized fun tick(online:Boolean) {
         load();network=online
-        if(running!=null)return
+        if(jobs.isEmpty())return
         if(!online) {
             val waiting=jobs.values.filter{it.optString("status") in setOf("queued","downloading")}
             if(waiting.isNotEmpty()){waiting.forEach{it.put("status","waiting_network").put("speed",0)};persist()}
             return
         }
-        val row=jobs.values.firstOrNull{it.optString("status") in active} ?: return
-        val key=row.getString("key")
-        val task=JSONObject(row.toString())
-        running=key
-        executor.execute { runDownload(key,task) }
+        for(row in jobs.values) {
+            val key=row.getString("key")
+            if(key in running || row.optString("status") !in active)continue
+            val task=JSONObject(row.toString())
+            if(!PythonBridge.reserveDownload(key))break
+            running.add(key)
+            try {
+                executor.execute {
+                    try { runDownload(key,task) }
+                    finally { finishWorker(key) }
+                }
+            } catch(e:Exception) {
+                finishWorker(key)
+                throw e
+            }
+        }
+    }
+    @Synchronized private fun finishWorker(key:String) {
+        running.remove(key)
+        remaining.remove(key)
+        PythonBridge.releaseDownload(key)
+        if(key in retired)cleanFiles(key)
+    }
+    @Synchronized private fun fits(key:String, bytes:Long):Boolean {
+        val reserved=remaining.filterKeys{it!=key}.values.sum()
+        if(!OfflineVodPolicy.fits(bytes,StatFs(root.path).availableBytes-reserved))return false
+        remaining[key]=bytes
+        return true
     }
     fun suspendNetwork(){network=false}
     @Synchronized private fun wants(key:String)=network && jobs[key]?.optString("status") in active && key !in retired
@@ -193,7 +219,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
             selection=selected
             // Existing partial files are not credited before libtorrent checks
             // their pieces. Check again after the recheck with verified bytes.
-            if(!OfflineVodPolicy.fits(if(cached==null)selected.totalBytes else 0,StatFs(root.path).availableBytes))
+            if(!fits(key,if(cached==null)selected.totalBytes else 0))
                 throw DownloadIssue("Spazio insufficiente per il file e la riserva")
             if(cached==null) {
                 val out=meta.startWrite()
@@ -219,7 +245,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
                 val now=SystemClock.elapsedRealtime()
                 if(size>best){best=size;lastProgress=now}
                 if(status.state() !in setOf(TorrentStatus.State.CHECKING_FILES,TorrentStatus.State.CHECKING_RESUME_DATA) &&
-                    !OfflineVodPolicy.fits(selected.totalBytes-size,StatFs(root.path).availableBytes))
+                    !fits(key,selected.totalBytes-size))
                     throw DownloadIssue("Spazio insufficiente per terminare il download")
                 val save=now-lastSave>=5000
                 update(key,save){it.put("done",size).put("speed",status.downloadPayloadRate().toLong().coerceAtLeast(0))}
@@ -240,8 +266,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
         finally {
             runCatching{session?.stop()}
             synchronized(this) {
-                try {
-                    val row=jobs[key]
+                jobs[key]?.let { row ->
                     if(row!=null && row.optString("status") in active) {
                         val status=when{completed->"done";!network->"waiting_network";failure!=null->"error";else->"queued"}
                         row.put("status",status).put("speed",0).put("error",if(status=="error")failure else "")
@@ -251,7 +276,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
                         }
                         persist()
                     }
-                } finally {running=null}
+                }
             }
         }
     }

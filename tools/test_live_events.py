@@ -1,4 +1,5 @@
 """Android bridge integration checks; no live services, player or real accounts."""
+import ast
 import json
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -28,9 +29,15 @@ class LiveEventsTest(unittest.TestCase):
     def test_copied_modules_match_kodi(self):
         kodi = ROOT.parent / 'Kodi/platformcode'
         for name in ('eventcalendar', 'eventavailability', 'eventpresentation', 'eventartnet',
-                     'eventresolver', 'eventquality', 'eventtime', 'tgevents', 'taskpool', 'mediahosting'):
-            self.assertEqual((kodi / (name + '.py')).read_bytes(),
-                             (ROOT / ('app/src/main/python/engine/platformcode/' + name + '.py')).read_bytes(), name)
+                     'eventresolver', 'eventquality', 'eventtime', 'tgevents', 'taskpool', 'mediahosting', 'officialfixtures'):
+            def shared(folder):
+                tree = ast.parse((folder / (name + '.py')).read_text(encoding='utf-8-sig'))
+                if name == 'eventpresentation':
+                    # APK caches remote crests, Kodi bundles them. Only artwork I/O differs.
+                    tree.body = [node for node in tree.body if not (isinstance(node, ast.FunctionDef)
+                                 and node.name in {'_cached_badge','badge','warm_badges'})]
+                return ast.dump(tree)
+            self.assertTrue(shared(kodi) == shared(ROOT / 'app/src/main/python/engine/platformcode'), name)
 
     def test_no_iptv_pool_or_row(self):
         self.assertFalse(sport.IPTV_LIVE_ENABLED)
@@ -44,9 +51,13 @@ class LiveEventsTest(unittest.TestCase):
     def test_mh_first_and_original_priorities_untouched(self):
         rows = [dict(kind='sky', par='sport1', title='Sky Sport 1'),
                 dict(kind='mediahosting', par='dazn_mh', title='DAZN [MH]', source_code='24')]
-        with patch.object(sport, 'get_channels', return_value=rows), patch.object(sport, 'row_ready', return_value=True):
+        for row in rows:
+            row['_catalog_id'] = row['par']
+        with patch('platformcode.live_catalog.online_rows', return_value=rows) as online, \
+                patch.object(sport, 'get_channels', side_effect=AssertionError('local probe')):
             items = sport.build_items('sport')
-        self.assertEqual(['DAZN', 'Sky Sport 1'], [i.title for i in items])
+        online.assert_called_once_with('sport')
+        self.assertEqual(['DAZN', 'Sky Sport Uno'], [i.title for i in items])
         self.assertEqual('24', items[0].sport_source_code)
 
     def test_mh_requires_probe_success(self):
@@ -90,9 +101,10 @@ class LiveEventsTest(unittest.TestCase):
         with patch.object(sport, 'build_items', side_effect=lambda key: [Item(title=key)]), \
                 patch.object(a, 'build_items', return_value=[event]), patch.object(a, 'start_refresh'), \
                 patch('platformcode.live_catalog.start_refresh'), \
-                patch('platformcode.liveepg.wait') as guide, \
+                patch('platformcode.liveepg.start') as guide, \
+                patch('platformcode.liveepg.wait', side_effect=AssertionError('blocking EPG')), \
+                patch.object(bridge, '_LIVE_LOADING', True), \
                 patch('platformcode.skyepg.now_on', return_value=None):
-            bridge._LIVE_LOADING = True
             rows = bridge.live_rows()
         self.assertEqual(['live_sky', 'live_sport', 'live_events', 'live_tv'], [r['id'] for r in rows])
         self.assertEqual('EVENTI', rows[2]['title'])

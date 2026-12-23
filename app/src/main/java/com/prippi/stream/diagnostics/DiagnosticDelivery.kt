@@ -6,7 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.util.Base64
+import java.util.zip.ZipFile
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.app.NotificationCompat
@@ -41,9 +41,6 @@ object DiagnosticDelivery {
     private const val OUTBOX_TTL_MS = 3L * 24 * 60 * 60 * 1_000
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 30_000
-    private const val TELEGRAM_TOKEN_OBF =
-        ""
-    private const val TELEGRAM_CHAT_ID = ""
 
     fun deliverOrFallback(
         context: Context,
@@ -51,6 +48,10 @@ object DiagnosticDelivery {
         fallbackFile: File,
         note: String = "",
     ) {
+        if (BuildConfig.DIAGNOSTICS_RELAY_URL.isBlank()) {
+            launchFallback(context, fallbackFile)
+            return
+        }
         val app = context.applicationContext
         Thread {
             val safeReport = truncateDiagnosticUtf8Tail(
@@ -58,7 +59,7 @@ object DiagnosticDelivery {
             )
             val outbox = persistOutbox(app, safeReport, note)
             val outcome = runCatching {
-                sendTelegram(app, outbox, telegramCaption(app, outbox, note))
+                sendReport(app, outbox)
             }.getOrDefault(SendOutcome.RETRYABLE_FAILURE)
 
             if (outcome == SendOutcome.SUCCESS) {
@@ -95,80 +96,35 @@ object DiagnosticDelivery {
         }.start()
     }
 
-    internal fun sendTelegram(context: Context, archive: File, caption: String): SendOutcome {
-        // Context is intentionally part of this boundary: it keeps the sender
-        // testable and ready for device/network metadata without touching startup.
-        context.applicationContext
-        if (!archive.isFile || archive.length() <= 0L) return SendOutcome.PERMANENT_FAILURE
-        val boundary = UUID.randomUUID().toString().replace("-", "")
-        val prefix = buildString {
-            appendMultipartField(boundary, "chat_id", TELEGRAM_CHAT_ID)
-            appendMultipartField(boundary, "caption", caption.take(1024))
-            append("--$boundary\r\n")
-            append(
-                "Content-Disposition: form-data; name=\"document\"; " +
-                    "filename=\"${archive.name}\"\r\n",
-            )
-            append("Content-Type: application/zip\r\n\r\n")
-        }.toByteArray(Charsets.UTF_8)
-        val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-        val contentLength = prefix.size.toLong() + archive.length() + suffix.size
-        if (contentLength > Int.MAX_VALUE) return SendOutcome.PERMANENT_FAILURE
-
-        val endpoint = URL("https://api.telegram.org/bot${telegramToken()}/sendDocument")
-        val connection = endpoint.openConnection() as HttpURLConnection
+    internal fun sendReport(context: Context, archive: File): SendOutcome {
+        val url = BuildConfig.DIAGNOSTICS_RELAY_URL
+        if (!url.startsWith("https://") || !archive.isFile) return SendOutcome.PERMANENT_FAILURE
+        val report = ZipFile(archive).use { zip ->
+            listOf("info.txt", "diagnostics.txt").joinToString("\n") { name ->
+                zip.getEntry(name)?.let { zip.getInputStream(it).bufferedReader().use { r -> r.readText() } }.orEmpty()
+            }
+        }.let { truncateDiagnosticUtf8Tail(DiagnosticSanitizer.sanitize(it)) }
+        val id = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(report.toByteArray()).joinToString("") { "%02x".format(it) }
+        val body = JSONObject().put("schema", 1).put("report", report).put("report_id", id)
+            .put("install_id", installId(context)).put("app_version", BuildConfig.VERSION_NAME)
+            .put("version_code", BuildConfig.VERSION_CODE).toString().toByteArray()
+        val connection = URL(url).openConnection() as HttpURLConnection
         return try {
             connection.requestMethod = "POST"
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS
             connection.doOutput = true
             connection.instanceFollowRedirects = false
-            connection.setFixedLengthStreamingMode(contentLength)
-            connection.setRequestProperty(
-                "Content-Type",
-                "multipart/form-data; boundary=$boundary",
-            )
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty(
-                "User-Agent",
-                "PrippiStream/${BuildConfig.VERSION_NAME} Android",
-            )
-            connection.outputStream.use { output ->
-                output.write(prefix)
-                archive.inputStream().use { input -> input.copyTo(output) }
-                output.write(suffix)
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body) }
+            val outcome = classifyDiagnosticHttpStatus(connection.responseCode)
+            if (outcome != SendOutcome.SUCCESS) outcome else {
+                val response = connection.inputStream.bufferedReader().use { it.readText() }
+                if (JSONObject(response).optBoolean("ok")) SendOutcome.SUCCESS else SendOutcome.PERMANENT_FAILURE
             }
-            val status = connection.responseCode
-            val classified = classifyDiagnosticHttpStatus(status)
-            if (classified != SendOutcome.SUCCESS) {
-                classified
-            } else {
-                val response = runCatching {
-                    connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                }.getOrDefault("")
-                if (runCatching { JSONObject(response).optBoolean("ok") }.getOrDefault(false)) {
-                    SendOutcome.SUCCESS
-                } else {
-                    SendOutcome.PERMANENT_FAILURE
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun telegramToken(): String =
-        String(Base64.decode(TELEGRAM_TOKEN_OBF, Base64.DEFAULT), Charsets.UTF_8).reversed()
-
-    private fun StringBuilder.appendMultipartField(
-        boundary: String,
-        name: String,
-        value: String,
-    ) {
-        append("--$boundary\r\n")
-        append("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
-        append(value.replace("\r", " ").replace("\n", " "))
-        append("\r\n")
+        } finally { connection.disconnect() }
     }
 
     private fun installId(context: Context): String {
@@ -219,14 +175,6 @@ object DiagnosticDelivery {
         appendLine("Nota ${DiagnosticSanitizer.sanitize(note).trim().ifBlank { "anonimo" }}")
     }
 
-    private fun telegramCaption(context: Context, archive: File, note: String): String =
-        buildString {
-            appendLine("PrippiStream ${BuildConfig.VERSION_NAME} | Android ${Build.VERSION.RELEASE}")
-            appendLine("${Build.MANUFACTURER} ${Build.MODEL}")
-            appendLine("ID: ${installId(context)}")
-            appendLine("Log: ${archive.name} (${archive.length() / 1024} KB)")
-            append("Da: ${DiagnosticSanitizer.sanitize(note).trim().ifBlank { "anonimo" }}")
-        }.take(1024)
 
     private fun enqueueRetry(context: Context, report: File) {
         val request = OneTimeWorkRequestBuilder<DiagnosticUploadWorker>()
@@ -335,11 +283,7 @@ class DiagnosticUploadWorker(
             ?: return@withContext Result.failure()
         if (!report.isFile) return@withContext Result.success()
         val outcome = runCatching {
-            DiagnosticDelivery.sendTelegram(
-                applicationContext,
-                report,
-                "PrippiStream ${BuildConfig.VERSION_NAME} | reinvio automatico\n${report.name}",
-            )
+            DiagnosticDelivery.sendReport(applicationContext, report)
         }.getOrDefault(SendOutcome.RETRYABLE_FAILURE)
         if (outcome == SendOutcome.SUCCESS) {
             report.delete()

@@ -1,0 +1,4 @@
+• Fino a 10 download simultanei, anche per più contenuti P2P. YouTube ha una coda separata.
+• Limite modificabile in Impostazioni → Download. La scelta resta salvata.
+• Calendario degli eventi aggiornato in background, con orari italiani e disponibilità separata dalla programmazione.
+• Miglioramenti alla sicurezza.

@@ -767,6 +767,7 @@ class DownloadManager(object):
 
     def __init__(self):
         self._q = _queue.Queue()
+        self._yt = _queue.Queue()
         self._workers = []
         self._started = False
         self._lock = threading.Lock()
@@ -824,7 +825,8 @@ class DownloadManager(object):
         _sync_flag()
         self._ensure_poller()
         self._ensure_workers()
-        self._q.put({'key': entry['key'], 'item': item,
+        queue = self._yt if entry.get('channel') == 'youtube_download' else self._q
+        queue.put({'key': entry['key'], 'item': item,
                      'target_height': int(target_height or 0),
                      'protection': protection,
                      'audio_langs': entry.get('audio_langs'),
@@ -924,21 +926,18 @@ class DownloadManager(object):
         with self._lock:
             if self._started:
                 return
-            try:
-                n = int(config.get_setting('download_concurrency') or 1)
-            except Exception:
-                n = 1
-            n = max(1, min(3, n))
-            for _ in range(n):
-                t = threading.Thread(target=self._worker)
-                t.daemon = True
+            for queue in [self._q] * 10 + [self._yt]:
+                t = threading.Thread(target=self._worker, args=(queue,), daemon=True)
                 t.start()
                 self._workers.append(t)
             self._started = True
 
-    def _worker(self):
+    def _worker(self, queue):
+        import download_slots
+        import time
         while True:
-            job = self._q.get()
+            job = queue.get()
+            admitted = False
             try:
                 if job is None:
                     continue
@@ -946,8 +945,16 @@ class DownloadManager(object):
                 while True:
                     if not self._wait_for_network(key):
                         break
-                    if (downloads_db.get(key) or {}).get('status') == 'done':
+                    state = downloads_db.get(key)
+                    if not state or state.get('status') in ('paused', 'done'):
                         break
+                    if queue is self._q and not admitted:
+                        admitted = download_slots.reserve(key)
+                        if not admitted:
+                            time.sleep(0.5)
+                            continue
+                    if not self._network_event.is_set():
+                        continue
                     try:
                         self._run_job(job)
                         break
@@ -973,7 +980,9 @@ class DownloadManager(object):
                 if job is not None:
                     with self._lock:
                         self._scheduled.discard(job.get('key'))
-                self._q.task_done()
+                if admitted:
+                    download_slots.release(key)
+                queue.task_done()
 
     def _notify(self, force=False):
         cb = self.on_change

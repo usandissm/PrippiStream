@@ -95,7 +95,7 @@
          "Download path"/"Parallel downloads"). Come Personalizzazione/Supporto. -->
     <category label="Download">
         <setting id="downloadpath" type="folder" label="Percorso download" default="" option="writeable"/>
-        <setting id="download_concurrency" type="slider" label="Download simultanei" range="1,1,3" option="int" default="1"/>
+        <setting id="app_download_slots" type="slider" label="Download simultanei (escluso YouTube)" range="1,1,10" option="int" default="10"/>
         <setting id="show_downloads_row" type="bool" label="Mostra sezione 'I miei download'" default="true"/>
         <!-- Legacy ma ancora letta (config.py, servers/torrent.py): tenuta col default -->
         <setting id="downloadlistpath" type="folder" default="" option="writeable" visible="false"/>

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit, parse_qs, urlencode
 from urllib.request import Request, urlopen
 from platformcode import config, eventpresentation as art
-from platformcode import eventtime
+from platformcode import eventtime, officialfixtures
 
 CATALOGUE = 'https://test34344.herokuapp.com/filter.php?numTest=A1A170&writeKodi=1&mode=11'
 _LOCK = threading.Lock()
@@ -33,12 +33,26 @@ def _path():
     return os.path.join(config.get_data_path(), 'football_calendar.json')
 
 
-def cached():
+def _legacy_cached():
     try:
         with open(_path(), encoding='utf-8') as stream:
             return [eventtime.normalize_calendar(event) for event in json.load(stream).get('events') or []]
     except Exception:
         return []
+
+
+def cached():
+    official = officialfixtures.cached()
+    def key(e):
+        return (art.canonical(e.get('teams','')), art.competition_key(e.get('league','')), e.get('date'))
+    rows={key(e):e for e in _legacy_cached()}
+    for value in official:
+        # Metadata is authoritative for dates and times, but does not confer playback.
+        old=rows.get(key(value))
+        if old and old.get('time')==value.get('time'):
+            value=dict(value,calendar_url=old.get('calendar_url',''))
+        rows[key(value)]=value
+    return list(rows.values())
 
 
 def parse(doc, now=None):
@@ -75,6 +89,7 @@ def parse(doc, now=None):
 
 def refresh():
     global _LAST_ATTEMPT
+    officialfixtures.refresh_if_due()
     with _LOCK:
         if time.time() - _LAST_ATTEMPT < 1800:
             return cached()
@@ -87,7 +102,7 @@ def refresh():
                 with open(path + '.tmp', 'w', encoding='utf-8') as stream:
                     json.dump({'ts': time.time(), 'events': events}, stream, ensure_ascii=False)
                 os.replace(path + '.tmp', path)
-                return events
+                return cached()
         except Exception:
             pass
         return cached()
@@ -102,7 +117,9 @@ def merge(events, calendar=None, home=True, now=None):
         matches = [e for e in result if art.canonical(e.get('teams')) == art.canonical(value.get('teams'))
                    and art.competition_key(e.get('league')) == art.competition_key(value.get('league'))
                    and value.get('time') in (e.get('time'), e.get('source_time'))
-                   and (not value.get('date') or e['date'].startswith(value['date']))]
+                   and (not value.get('date') or e['date'].startswith(value['date']))
+                   and (not e.get('official_fixture') or
+                        (value.get('date') and e['date']==value['date']))]
         if len(matches) == 1:
             matches[0]['sources'] = value.get('sources') or []
             matches[0]['calendar_only'] = False

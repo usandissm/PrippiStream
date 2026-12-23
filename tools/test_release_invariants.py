@@ -92,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 129' in gradle
-assert 'versionName = "0.9.74"' in gradle
+assert 'versionCode = 130' in gradle
+assert 'versionName = "0.9.75"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle
@@ -104,14 +104,15 @@ delivery = read(
 )
 assert "nuovo tentativo automatico" in delivery
 for marker in (
-    "api.telegram.org",
-    "sendDocument",
-    "TELEGRAM_TOKEN_OBF",
+    "BuildConfig.DIAGNOSTICS_RELAY_URL",
+    "report_id",
     'JSONObject(response).optBoolean("ok")',
     "ZipOutputStream",
     "launchFallback(context, fallbackFile)",
 ):
     assert marker in delivery
+for forbidden in ("api.telegram.org", "TELEGRAM_TOKEN_OBF", "TELEGRAM_CHAT_ID"):
+    assert forbidden not in delivery
 
 remote_registry = read("app/src/main/python/engine/platformcode/remote_registry.py")
 for marker in (
