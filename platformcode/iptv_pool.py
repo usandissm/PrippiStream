@@ -353,18 +353,8 @@ def acquire(title, lease_id, ttl=900, attempt=0, max_wait=6):
     # retain expired credentials; without this check Kodi opens the first dead
     # URL and never gets a chance to try the next provider slot.
     def _candidates(url):
-        """Return the catalog URL plus the currently equivalent IPTV slot.
-
-        The first Peter-Pan slot can answer 401 while the mirrored stexxino
-        slot is live (same stream id and credentials).  Keep this fallback
-        local and deterministic; refreshed catalogs may still provide their
-        own additional sources.
-        """
-        out = [url]
-        m = re.match(r'^https?://[^/]+/removed/(\d+\.ts)$', url, re.I)
-        if m:
-            out.append('https://example.invalid/' + m.group(1))
-        return out
+        # Use only the address supplied by the active catalog.
+        return [url]
     with _lock:
         for key, lease in list(_leases.items()):
             exp = lease[0] if isinstance(lease, tuple) else lease

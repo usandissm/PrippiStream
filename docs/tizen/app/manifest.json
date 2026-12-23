@@ -2,8 +2,8 @@
   "schema": 1,
   "channel": "stable",
   "version": "0.9.11",
-  "revision": 32,
-  "published_at": "2026-09-22T15:24:26.686145Z",
+  "revision": 33,
+  "published_at": "2026-12-23T08:30:56.464177Z",
   "files": {
     "html": {
       "url": "app.html",
@@ -19,15 +19,15 @@
     },
     "js": {
       "url": "app.js",
-      "sha256": "cdd1e14e1d04490614cd1ae97cc2e6bf8cc39f77def3f49874b720702dc4c244"
+      "sha256": "b6dbb491efd37a08e043bd8edf97f2b2ee9a60c70641618e34f260a6e6127944"
     },
     "private_iptv_accounts": {
       "url": "data/iptv_accounts.json",
-      "sha256": "40095fe780187a712d96852bd4e43c13a7122841296795a9215077d43b52e84d"
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
     },
     "private_iptv_catalog": {
       "url": "data/iptv_catalog.json",
-      "sha256": "39869bc56cf720d89dcd4dc076780f07c7524b2303a8e0877c4b08417aae1ce6"
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
     }
   }
 }

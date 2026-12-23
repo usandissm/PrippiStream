@@ -3339,17 +3339,8 @@ window.__PRIPPI_LIVE_CHANNELS__ = [{"channel":"raiplay","title":"Rai 1","fulltit
     iptvPoolAttempts[wanted].push(aid);
   }
 
-  // --- 2e3: candidati catalogo + mirror stexxino (port di _candidates) -----
-  // Per i link Peter-Pan (/removed/<id>.ts) restituisce l'URL e il
-  // mirror sull'host stexxino; per gli altri solo l'URL stesso. L'ordine
-  // conta: si prova prima la sorgente originale, poi il mirror.
   function iptvCatalogCandidates(cleanUrl) {
-    var out = [cleanUrl];
-    var m = String(cleanUrl || '').match(/^https?:\/\/[^/]+removed\/(\d+\.ts)$/i);
-    if (m) {
-      out.push('https://example.invalid/' + m[1]);
-    }
-    return out;
+    return [cleanUrl];
   }
 
   // --- 2e4: orchestratore finale acquire (port di acquire()) ---------------

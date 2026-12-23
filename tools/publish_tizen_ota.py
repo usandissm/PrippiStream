@@ -76,12 +76,9 @@ def main() -> None:
     )
 
     files = {"html": body, "css": css, "legacy_css": legacy_css, "js": js}
-    for key, path in PRIVATE_FILES.items():
-        source = path if path.is_file() else OUT / PRIVATE_OUTPUT_NAMES[key]
-        if not source.is_file():
-            raise RuntimeError(f"File privato OTA mancante: {path}")
-        json.loads(read(source))
-        files[key] = read(source)
+    # Compatibility only: never copy credentials or an old published catalog.
+    for key in PRIVATE_FILES:
+        files[key] = "[]\n"
     names = {
         "html": "app.html",
         "css": "app.css",
