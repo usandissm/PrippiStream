@@ -42,7 +42,7 @@ def main():
             'eventpresentation', 'eventquality', 'eventresolver', 'eventtime', 'eventartnet', 'liveepg',
             'profile_sync', 'profile_kodi', 'watch_history', 'subtitlepolicy', 'download_manager',
             'live_catalog', 'live_channel_name', 'live_iptv_direct_local', 'live_zap_toast',
-            'live_device_access', 'live_profiles', 'managed_live', 'daddy_resolver')]
+            'live_device_access', 'live_proof', 'live_profiles', 'managed_live', 'daddy_resolver')]
     for name in runtime:
         ast.parse((ROOT / name).read_text(encoding='utf-8-sig'), feature_version=(3, 8))
     archive = ROOT / 'docs/plugin.video.prippistream' / ('plugin.video.prippistream-' + version + '.zip')

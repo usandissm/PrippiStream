@@ -5,6 +5,7 @@ const hex = bytes => Array.from(new Uint8Array(bytes), x=>x.toString(16).padStar
 const raw = s => Uint8Array.from(s.match(/../g), v=>parseInt(v,16));
 const deny = status => Response.json({}, {status,headers:{'cache-control':'no-store'}});
 export const routes = new Set(['/v2/catalog','/v2/live/source','/v2/play','/v2/vod/season','/v2/vod/source']);
+routes.add('/v2/fixtures/source');
 export async function bounded(req, limit=8192) {
   if(req.method==='GET')return '';
   const reader=req.body?.getReader();

@@ -6,7 +6,7 @@ import types
 import unittest
 from datetime import datetime
 
-ROOT = os.path.join(os.environ['APPDATA'], 'Kodi', 'addons', 'plugin.video.prippistream')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(os.environ['APPDATA'], 'Kodi', 'userdata', 'addon_data', 'plugin.video.prippistream')
 package = types.ModuleType('platformcode')
 package.config = types.SimpleNamespace(get_data_path=lambda: DATA)
@@ -24,6 +24,7 @@ def load(name):
 
 eventtime = load('eventtime')
 art = load('eventpresentation')
+package.officialfixtures = types.SimpleNamespace(cached=lambda: [], managed=lambda:False,refresh_if_due=lambda:False)
 calendar = load('eventcalendar')
 
 

@@ -20,7 +20,7 @@ def open_signed(opener, request, timeout):
         raise ValueError('Unexpected destination')
     token = request.get_header('Authorization')[7:]
     path = request.full_url[len(ORIGIN):].replace('/v1/', '/v2/', 1)
-    if path not in ('/v2/catalog', '/v2/play', '/v2/live/source'):
+    if path not in ('/v2/catalog', '/v2/play', '/v2/live/source', '/v2/fixtures/source'):
         raise ValueError('Unexpected action')
     if legacy(token, path):
         return opener.open(request, timeout=timeout)

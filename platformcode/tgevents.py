@@ -441,6 +441,8 @@ def save_cache(events):
 
 
 def load_cached(max_age=_CACHE_TTL):
+    from platformcode import officialfixtures
+    if officialfixtures.managed():return []
     """Events from the last successful fetch (None if missing or stale)."""
     try:
         with open(_cache_path(), encoding='utf-8') as f:
@@ -495,6 +497,7 @@ def build_row_items(events, full_calendar=False):
         it.event_fixture = {key: ev.get(key) or '' for key in
                             ('teams', 'league', 'date', 'time', 'source_time', 'source_date', 'timezone')}
         it.event_fixture['official_fixture'] = bool(ev.get('official_fixture'))
+        it.event_fixture.update(vm_state=ev.get('vm_state'),vm_expires=ev.get('vm_expires',0))
         it.event_league = ev.get('league') or ''
         items.append(it)
     return items

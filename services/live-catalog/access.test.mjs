@@ -58,7 +58,18 @@ for(const platform of ['android','kodi'])test(platform+': migration, replay, sco
  const route='/v2/live/source',body={ref:catalog.channels[0].code,route:'freeshot'};
  assert.equal((await (await signed(route,body)).json()).code,'private_code');
  assert.equal((await call(route,{...body,route:'dedi'},proof(route,body,secret))).status,401);
+ const updated=Math.floor(Date.now()/1000), source='/v2/fixtures/source';
+ const row={id:'a:1',home:'A',away:'B',league:'Cup',start:new Date().toISOString(),state:'pre'};
+ assert.equal((await admin('/v1/fixtures',{version:1,updated,events:[row]},'PUT')).status,200);
+ const entries={'a:1':{expires:updated+90,checked:updated,status:'ready',sources:[{url:'https://example.test/private',kind:'hls'}]}};
+ assert.equal((await admin('/v1/fixtures-index',{updated,entries},'PUT')).status,200);
+ const view=await (await call('/v1/fixtures')).json();
+ assert.equal(view.events[0].availability,'ready');
+ assert.ok(!JSON.stringify(view).includes('private'));
+ assert.equal((await signed(source,{id:'a:2'})).status,404);
+ assert.deepEqual((await (await signed(source,{id:'a:1'})).json()).sources,entries['a:1'].sources);
  await decide('live-off');
+ assert.equal((await signed(source,{id:'a:1'})).status,403);
  assert.equal((await signed(path)).status,403);
  const q={type:'movie',tmdb:'77',season:0,episode:0,title:'Fixture'};
  const magnet='magnet:?xt=urn:btih:'+'1'.repeat(40);

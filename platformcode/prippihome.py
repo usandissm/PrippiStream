@@ -2633,7 +2633,7 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         """Verify ONE focused fixture off-thread; no player or bulk source scans."""
         from platformcode import eventcalendar
         route = item.__dict__.get('event_calendar_url') or ''
-        if not route or eventcalendar.verified_state(route) is not None:
+        if not route or route.startswith('vm:') or eventcalendar.verified_state(route) is not None:
             return
         if getattr(self, '_event_source_busy', False):
             return
@@ -2784,6 +2784,12 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             # window, wait out the remainder (abortible 30 s steps) instead of
             # firing a request that would answer Content-Length: 0. The +1 step
             # guarantees waking strictly outside the window.
+            from platformcode import officialfixtures
+            if officialfixtures.managed():
+                for _ in range(60):
+                    if not self._alive or _shutdown_event.is_set():return
+                    xbmc.sleep(1000)
+                continue
             age = tgevents.cache_age()
             if age is not None and age < tgevents.FETCH_COOLDOWN_S:
                 for _ in range(int((tgevents.FETCH_COOLDOWN_S - age) / 30) + 1):
@@ -5979,7 +5985,9 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
                 # timeout/failure we fall back to the snapshot so playback never
                 # blocks. A successful fetch also re-renders the row so it stays
                 # consistent with what is actually being played.
-                age = _tg.cache_age()
+                managed = (item.__dict__.get('event_calendar_url') or '').startswith('vm:')
+                if managed:sources=[]
+                age = 0 if managed else _tg.cache_age()
                 if age is None or age >= _tg.FETCH_COOLDOWN_S:
                     fresh = [None]
 

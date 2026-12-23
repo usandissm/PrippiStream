@@ -42,6 +42,10 @@ async function deviceAuthorized(req, env) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if(path==='/v1/fixtures-index'){
+      if(req.method!=='PUT'||!await authorized(req,env.WRITER_TOKEN))return response({},401);
+      return env.CATALOG.getByName('fixtures').fetch(req);
+    }
     if(path==='/v1/fixtures'){
       if(!['GET','PUT'].includes(req.method))return response({},405);
       if(req.method==='PUT'&&!await authorized(req,env.WRITER_TOKEN))return response({},401);
@@ -58,6 +62,7 @@ export default {
       const auth=await forward('devices','/check-proof',{authorization:'Bearer '+token,'x-route':path,
         ...Object.fromEntries(['time','nonce','proof','enroll'].map(k=>['x-prippi-'+k,req.headers.get('x-prippi-'+k)||'']))});
       if(!auth.ok)return auth;
+      if(path==='/v2/fixtures/source')return forward('fixtures',path);
       if(path==='/v2/play'){
         let job;
         try{job=JSON.parse(body);}catch{return response({},400);}
@@ -323,9 +328,51 @@ export class LiveCatalog {
   }
   async fetch(req) {
     const path = new URL(req.url).pathname;
+    if(path==='/v1/fixtures-index'){
+      let payload;
+      try{payload=JSON.parse(await bounded(req,2097152));}catch{return response({},400);}
+      const now=Date.now()/1000;
+      if(!Number.isInteger(payload?.updated)||Math.abs(now-payload.updated)>150||!payload.entries)return response({},400);
+      const fixtures=await this.ctx.storage.get('fixtures');
+      if(!fixtures)return response({},409);
+      const meta={};
+      const writes=[];
+      for(const row of fixtures.events){
+        const entry=payload.entries[row.id];
+        if(!entry||entry.expires<=now)continue;
+        const {status,expires,checked,sources}=entry;
+        if(!Number.isInteger(expires)||!Number.isInteger(checked)||checked>now+10||expires>checked+2000||
+          !['ready','missing','unknown'].includes(status)||!Array.isArray(sources)||sources.length>64||
+          sources.some(s=>!['web','hls'].includes(s?.kind)||typeof s.url!=='string'||!/^https?:\/\//i.test(s.url))||
+          JSON.stringify(sources).length>60000)return response({},400);
+        meta[row.id]={status,expires,checked};
+        writes.push(['event:'+row.id,{expires,sources}]);
+      }
+      await this.ctx.storage.transaction(async tx=>{
+        const old=await tx.get('source-meta')||{};
+        for(const id of Object.keys(old))if(!Object.hasOwn(meta,id))await tx.delete('event:'+id);
+        for(const [key,value] of writes)await tx.put(key,value);
+        await tx.put('source-meta',meta);
+      });
+      return response({ok:true});
+    }
+    if(path==='/v2/fixtures/source'){
+      let id;
+      try{id=JSON.parse(await bounded(req)).id;}catch{return response({},400);}
+      if(typeof id!=='string'||!/^[-a-z0-9._:]{1,80}$/i.test(id))return response({},400);
+      const fixtures=await this.ctx.storage.get('fixtures');
+      if(!fixtures?.events.some(e=>e.id===id))return response({},404);
+      const entry=await this.ctx.storage.get('event:'+id);
+      return entry&&entry.expires>Date.now()/1000?response(entry):response({},404);
+    }
     if(path==='/v1/fixtures'){
       if(req.method==='GET'){
         const data=await this.ctx.storage.get('fixtures');
+        const meta=await this.ctx.storage.get('source-meta');
+        if(data&&meta)return response({...data,events:data.events.map(row=>{
+          const m=meta[row.id];
+          return m&&m.expires>Date.now()/1000?{...row,availability:m.status,expires:m.expires}:row;
+        })});
         return data?response(data):response({},404);
       }
       let incoming;

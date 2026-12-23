@@ -43,16 +43,7 @@ def _legacy_cached():
 
 def cached():
     official = officialfixtures.cached()
-    def key(e):
-        return (art.canonical(e.get('teams','')), art.competition_key(e.get('league','')), e.get('date'))
-    rows={key(e):e for e in _legacy_cached()}
-    for value in official:
-        # Metadata is authoritative for dates and times, but does not confer playback.
-        old=rows.get(key(value))
-        if old and old.get('time')==value.get('time'):
-            value=dict(value,calendar_url=old.get('calendar_url',''))
-        rows[key(value)]=value
-    return list(rows.values())
+    return official if official or officialfixtures.managed() else _legacy_cached()
 
 
 def parse(doc, now=None):
@@ -90,6 +81,7 @@ def parse(doc, now=None):
 def refresh():
     global _LAST_ATTEMPT
     officialfixtures.refresh_if_due()
+    if officialfixtures.managed():return officialfixtures.cached()
     with _LOCK:
         if time.time() - _LAST_ATTEMPT < 1800:
             return cached()
@@ -111,7 +103,10 @@ def refresh():
 def merge(events, calendar=None, home=True, now=None):
     """Match only unambiguous same teams/competition/time; otherwise keep apart."""
     now = now or eventtime.now_rome()
-    calendar = cached() if calendar is None else calendar
+    local = calendar is None
+    calendar = cached() if local else calendar
+    if local and officialfixtures.managed():
+        events=[]
     result = [dict(value) for value in calendar]
     for value in events or []:
         matches = [e for e in result if art.canonical(e.get('teams')) == art.canonical(value.get('teams'))
@@ -234,7 +229,7 @@ def precheck_serie_a(events, active=lambda: True, on_result=lambda event, state:
             break
         if art.competition_key(event.get('league')) != ('Italia', 'seriea'):
             continue
-        if not event.get('calendar_url'):
+        if not event.get('calendar_url') or event['calendar_url'].startswith('vm:'):
             continue
         state = verify_event(event, active=active)
         if active():
@@ -245,6 +240,8 @@ def sources(route, force=False, timeout=10):
     """Resolve only the selected fixture's catalogue. Never probe all 500 pages."""
     if not route:
         return []
+    if route.startswith('vm:'):
+        return officialfixtures.selected(route,min(6,timeout))
     with _SOURCE_LOCK:
         cached_value = _SOURCE_CACHE.get(route)
         if not force and cached_value and time.time() - cached_value['ts'] < _SOURCE_TTL:

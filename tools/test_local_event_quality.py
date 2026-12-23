@@ -23,6 +23,15 @@ class ListItem:
 
 
 class QualityTest(unittest.TestCase):
+    def test_verified_vm_quality_then_direct_then_unconfirmed(self):
+        sources = [dict(url='unverified',height=2160),
+                   dict(url='hd',verified=True,height=720),
+                   dict(url='web',verified=True,height=1080,bitrate=5000,kind='web'),
+                   dict(url='direct',verified=True,height=1080,bitrate=5000,kind='hls'),
+                   dict(url='fast',verified=True,height=1080,bitrate=6000)]
+        result=q.prepare(sources,lambda s:ListItem(s['url']),probe=lambda url:(0,0))
+        self.assertEqual(['fast','direct','web','hd','unverified'],[s['url'] for s,_,_ in result])
+
     def test_master(self):
         self.assertEqual((1080, 6000000), q.parse_hls(
             '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\na.m3u8\n'

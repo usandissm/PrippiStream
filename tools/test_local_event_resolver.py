@@ -18,6 +18,11 @@ resolver = load('eventresolver')
 
 
 class ResolverTest(unittest.TestCase):
+    def test_protocol_relative_playlist(self):
+        page="pl.init('//media.example.invalid/stream.m3u8?a=1&amp;b=2');"
+        values=resolver.resolve('https://example.invalid/page',fetch=lambda url,headers:(url,page))
+        self.assertEqual('https://media.example.invalid/stream.m3u8?a=1&b=2',values[0]['url'])
+
     def test_direct(self):
         values = resolver.resolve('https://example.invalid/stream.m3u8', {'Referer': 'https://example.invalid/page'})
         self.assertEqual('hls', values[0]['kind'])
