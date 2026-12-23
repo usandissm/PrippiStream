@@ -74,8 +74,8 @@ android {
         applicationId = "com.prippi.stream"
         minSdk = 24
         targetSdk = 34
-        versionCode = 130
-        versionName = "0.9.75"
+        versionCode = 131
+        versionName = "0.9.76"
         buildConfigField("String", "PRIVATE_LIVE_CATALOG", "\"\"")
         buildConfigField("String", "PRIVATE_LIVE_PLAY", "\"\"")
         buildConfigField("boolean", "TORRENT_LAB", "false")

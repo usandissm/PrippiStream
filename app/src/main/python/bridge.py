@@ -1781,6 +1781,13 @@ def settings_schema():
             setting_type = node.get('type') or 'text'
             values = (node.get('values') or '').split('|') if node.get('values') else []
             range_values = (node.get('range') or '').split(',') if node.get('range') else []
+            if setting_id == 'app_download_slots':
+                try:
+                    old_limit = int(config.get_setting(setting_id, default=3))
+                    if old_limit > 3 or old_limit < 1:
+                        config.set_setting(setting_id, max(1, min(3, old_limit)))
+                except (ValueError, TypeError):
+                    config.set_setting(setting_id, 3)
             settings.append({
                 'id': setting_id,
                 'label': node.get('label') or setting_id,

@@ -14,7 +14,7 @@ class Mixed(unittest.TestCase):
 
     def test_limit(self):
         with ThreadPoolExecutor(20) as pool:
-            self.assertEqual(10,sum(pool.map(slots.reserve,map(str,range(40)))))
+            self.assertEqual(3,sum(pool.map(slots.reserve,map(str,range(40)))))
         bridge.set_setting('app_download_slots','2')
         self.assertFalse(slots.reserve('pending'))
         for key in list(slots._owners):slots.release(key)

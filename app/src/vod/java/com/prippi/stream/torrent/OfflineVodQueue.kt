@@ -19,7 +19,8 @@ import java.util.concurrent.Executors
 internal class OfflineVodQueue private constructor(private val context:Context) {
     private val root=File(context.noBackupFilesDir,"offline-vod-v1")
     private val db=AtomicFile(File(root,"jobs.json"))
-    private val executor=Executors.newFixedThreadPool(10){r->Thread(r,"PrippiOfflineVod").apply{isDaemon=true}}
+    private val nativeStart=AtomicFile(File(root,"native-start"))
+    private val executor=Executors.newSingleThreadExecutor{r->Thread(r,"PrippiOfflineVod").apply{isDaemon=true}}
     private val jobs=linkedMapOf<String,JSONObject>()
     private var loaded=false
     @Volatile private var network=false
@@ -39,6 +40,15 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
             require(validKey(key));opened[key]=row
         }
         jobs.putAll(opened)
+        val interrupted=runCatching{nativeStart.readFully().toString(Charsets.UTF_8)}.getOrNull()
+        if(interrupted!=null) {
+            jobs[interrupted]?.takeIf{it.optString("status") in active}?.let {
+                it.put("status","paused").put("speed",0)
+                    .put("error","Avvio P2P interrotto. Riprendi per riprovare.")
+                persist()
+            }
+            nativeStart.delete()
+        }
         loaded=true
     }
 
@@ -142,6 +152,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
             return
         }
         for(row in jobs.values) {
+            if(running.isNotEmpty())break
             val key=row.getString("key")
             if(key in running || row.optString("status") !in active)continue
             val task=JSONObject(row.toString())
@@ -194,7 +205,15 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
                 .activeLimit(1).uploadRateLimit(128*1024)
                 .setBoolean(settings_pack.bool_types.enable_upnp.swigValue(),false)
                 .setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(),false)
-            val engine=SessionManager();session=engine;engine.start(SessionParams().apply{setSettings(settings)})
+            val engine=SessionManager();session=engine
+            NativeTorrentLifecycle.start(engine,SessionParams().apply{setSettings(settings)},
+                before={
+                    if(!wants(key))throw InterruptedDownload()
+                    val out=nativeStart.startWrite()
+                    try{out.write(key.toByteArray());nativeStart.finishWrite(out)}
+                    catch(e:Exception){nativeStart.failWrite(out);throw e}
+                },after={nativeStart.delete()})
+            android.util.Log.i("PrippiOfflineVod","native_ready key=$key")
             update(key){it.put("status","downloading").put("speed",0)}
             val cached=runCatching{meta.readFully()}.getOrNull()
             val bytes=cached ?: engine.fetchMagnet(magnet,25,dir) ?: throw DownloadIssue("Metadati non disponibili. Riprova.")
@@ -233,6 +252,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
             var handle:TorrentHandle?=null
             while(handle?.isValid!=true && SystemClock.elapsedRealtime()<deadline && wants(key)){handle=engine.find(info.infoHash());Thread.sleep(50)}
             val torrent=handle?.takeIf{it.isValid} ?: throw DownloadIssue("Impossibile avviare il download")
+            android.util.Log.i("PrippiOfflineVod","transfer_ready key=$key")
             torrent.unsetFlags(TorrentFlags.AUTO_MANAGED)
             TorrentStreamPolicy.queryValues(magnet,"tr").distinct().take(24).filter{it.startsWith("udp://") || it.startsWith("https://") || it.startsWith("http://")}
                 .forEach{torrent.addTracker(AnnounceEntry(it))}
@@ -264,7 +284,7 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
         catch(e:Exception){failure="Preparazione o verifica del download non riuscita";android.util.Log.w("PrippiOfflineVod",e.javaClass.simpleName)}
         catch(_:LinkageError){failure="Motore download non disponibile su questo dispositivo"}
         finally {
-            runCatching{session?.stop()}
+            runCatching{NativeTorrentLifecycle.stop(session)}
             synchronized(this) {
                 jobs[key]?.let { row ->
                     if(row!=null && row.optString("status") in active) {

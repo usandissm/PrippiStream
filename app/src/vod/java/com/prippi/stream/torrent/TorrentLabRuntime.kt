@@ -106,7 +106,7 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
         manager = session
         val params = SessionParams().apply { setSettings(settings) }
         report(Status(Phase.DISCOVERY))
-        session.start(params)
+        NativeTorrentLifecycle.start(session,params)
         live()
         val selectedUri=SelectedVod.resolve(context,source)
         val info = if (selectedUri.startsWith("magnet:?")) {
@@ -245,7 +245,7 @@ class TorrentLabRuntime : TorrentPlaybackRuntime {
         Thread({
             synchronized(lock) {
                 runCatching { handle?.pause() }
-                runCatching { manager?.stop() }
+                runCatching { NativeTorrentLifecycle.stop(manager) }
                 runCatching { cache?.closeInput() }
                 manager=null;cache=null;selected=null
                 directory?.let { dir ->

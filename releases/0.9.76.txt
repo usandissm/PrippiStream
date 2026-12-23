@@ -1,0 +1,2 @@
+• Ripristinati massimo tre download simultanei, di cui un solo P2P alla volta, per evitare crash del motore nativo.
+• YouTube resta su una coda separata. I download esistenti rimangono salvati.

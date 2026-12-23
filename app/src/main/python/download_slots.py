@@ -7,9 +7,9 @@ _owners = set()
 def reserve(key):
     from platformcode import config
     try:
-        limit = max(1, min(10, int(config.get_setting('app_download_slots', default=10))))
+        limit = max(1, min(3, int(config.get_setting('app_download_slots', default=3))))
     except (ValueError, TypeError):
-        limit = 10
+        limit = 3
     with _lock:
         if key in _owners or len(_owners) >= limit:
             return False

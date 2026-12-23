@@ -926,7 +926,7 @@ class DownloadManager(object):
         with self._lock:
             if self._started:
                 return
-            for queue in [self._q] * 10 + [self._yt]:
+            for queue in [self._q] * 3 + [self._yt]:
                 t = threading.Thread(target=self._worker, args=(queue,), daemon=True)
                 t.start()
                 self._workers.append(t)
