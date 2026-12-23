@@ -43,7 +43,7 @@ def _decode64(value):
 def page_streams(page):
     """Extract declared media URLs, never execute page-supplied JavaScript."""
     page = unpack_scripts(page).replace('\\/', '/')
-    found = re.findall(r'''["'](https?://[^"'<>\s]+\.m3u8[^"'<>\s]*)["']''', page, re.I)
+    found = re.findall(r'''["']((?:https?:)?//[^/"'<>\s]+/[^"'<>\s]*\.m3u8[^"'<>\s]*)["']''', page, re.I)
     for payload in re.findall(r'''(?:window\.)?atob\(\s*["']([A-Za-z0-9+/=]+)["']\s*\)''', page):
         try:
             value = _decode64(payload).decode('utf-8')
@@ -108,7 +108,7 @@ def resolve(url, headers=None, fetch=None, budget=14, active=lambda: True, reque
             continue
         if page.lstrip().startswith('#EXTM3U'):
             return [dict(url=final, headers=request_headers, kind='hls')]
-        media = page_streams(page)
+        media = list(dict.fromkeys(urljoin(final, value) for value in page_streams(page)))
         if media:
             parsed = urlsplit(final)
             stream_headers = {'User-Agent': request_headers['User-Agent'], 'Referer': final,

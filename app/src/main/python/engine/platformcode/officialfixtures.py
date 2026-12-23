@@ -18,7 +18,7 @@ def refresh_if_due():
     try:
         if time.monotonic() < _next:
             return False
-        _next = time.monotonic() + 60
+        _next = time.monotonic() + 25
         before = cached()
         return refresh() != before
     finally:
@@ -47,14 +47,38 @@ def parse(doc, now=None):
                   fulltitle='%s %s %s (%s)'%(date[:5],clock,teams,league),
                   start_utc=start.isoformat(),timezone='Europe/Rome',
                   time_basis=eventtime.TIME_BASIS_VERSION, official_fixture=True,
-                  official_id=row['id'],calendar_only=True,sources=[]))
+                  official_id=row['id'],calendar_only=True,sources=[],
+                  calendar_url='vm:'+row['id'],vm_state=row.get('availability','unknown'),
+                  vm_expires=row.get('expires',0)))
         except (ValueError,TypeError,KeyError,AttributeError):continue
     return out
+
+def managed():
+    try:
+        with open(_path(),encoding='utf-8') as f:doc=json.load(f)
+        return doc.get('version')==1 and 0<=time.time()-int(doc['updated'])<=_MAX_AGE
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):return False
 
 def cached():
     try:
         with open(_path(),encoding='utf-8') as f:return parse(json.load(f))
     except (OSError,ValueError,TypeError):return []
+
+def selected(route,timeout=5):
+    """Signed, one event per request. Never persist URLs with the schedule."""
+    from platformcode.live_proof import ORIGIN, NoRedirect, open_signed
+    from platformcode.live_iptv_direct_local import play_token
+    from urllib.request import build_opener
+    token=play_token()
+    if not token:return []
+    req=Request(ORIGIN+'/v1/fixtures/source',data=json.dumps({'id':route[3:]}).encode(),
+                headers={'Authorization':'Bearer '+token,'Content-Type':'application/json',
+                         'User-Agent':'PrippiStream-Live/2.0'})
+    with open_signed(build_opener(NoRedirect()),req,timeout) as response:
+        entry=json.loads(response.read(131072))
+    if entry.get('expires',0)<=time.time():return []
+    return [s for s in entry.get('sources',[]) if s.get('kind') in ('web','hls')
+            and s.get('url','').startswith(('https://','http://'))]
 
 def refresh():
     try:

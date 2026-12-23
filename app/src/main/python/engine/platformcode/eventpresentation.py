@@ -572,6 +572,8 @@ def event_status(event, now=None, available=None, playing=False):
         if route:
             from platformcode import eventcalendar
             state = eventcalendar.verified_state(route)
+            if route.startswith('vm:') and state is None and (event.get('vm_expires') or 0)>time.time():
+                state={'ready':'available','missing':'unavailable'}.get(event.get('vm_state'))
         available = True if state == 'available' else False if state == 'unavailable' else None
     if event.get('official_fixture') and not event.get('calendar_url') and not event.get('sources'):
         available = False

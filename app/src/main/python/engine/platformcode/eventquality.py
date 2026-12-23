@@ -49,6 +49,8 @@ def prepare(sources, resolve, active=lambda: True, budget=18, probe=inspect):
     master playlist is retained, preserving external audio/subtitle groups and
     the player's adaptive bitrate rather than forcing a silent child playlist.
     """
+    sources = sorted(sources,key=lambda s:(not s.get('verified'),-s.get('height',0),
+                                           -s.get('bitrate',0),s.get('kind')!='hls'))
     jobs = queue.Queue()
     for index, source in enumerate(sources):
         jobs.put((index, source))
@@ -90,6 +92,9 @@ def prepare(sources, resolve, active=lambda: True, budget=18, probe=inspect):
                 ranked.append((src, li, quality))
         else:
             ranked.append((source, None, (0, 0)))
-    ranked.sort(key=lambda value: (-value[2][0], -value[2][1],
+    ranked.sort(key=lambda value: (not value[0].get('verified'),
+                                  -(value[2][0] or value[0].get('height',0)),
+                                  -(value[2][1] or value[0].get('bitrate',0)),
+                                  value[0].get('kind')!='hls',
                                   1 if value[0].get('_origin') == 'calendar' else 0))
     return ranked

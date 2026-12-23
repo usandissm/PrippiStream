@@ -19,6 +19,18 @@ from platformcode import (appevents as a, eventcalendar as c, eventpresentation 
 
 
 class LiveEventsTest(unittest.TestCase):
+    def test_vm_selection_is_fresh_and_not_a_saved_link(self):
+        fixture=self.fixture(calendar_url='vm:cup:1')
+        stale=dict(kind='hls',url='https://example.invalid/stale.m3u8')
+        fresh=dict(kind='hls',url='https://example.invalid/new.m3u8',verified=True)
+        item=dict(event_fixture=fixture,event_calendar_url='vm:cup:1',_tg_event_sources=[stale])
+        with patch.object(c.officialfixtures,'selected',side_effect=[[],[fresh]]) as selected, \
+                patch.object(a.eventavailability,'hls_reachable',return_value=True), \
+                patch.object(a.eventquality,'prepare',side_effect=lambda ss,*args,**kw:[(s,True,(0,0)) for s in ss]):
+            self.assertEqual([],a.playback_candidates(item))
+            self.assertEqual([fresh['url']],[v['url'] for v in a.playback_candidates(item)])
+            self.assertEqual(2,selected.call_count)
+
     def fixture(self, **extra):
         value = dict(date=eventtime.now_rome().strftime('%d/%m/%Y'), time='23:55',
                      teams='Inter vs Bologna', league='Italia. Serie A',

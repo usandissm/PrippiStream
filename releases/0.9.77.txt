@@ -1,0 +1,3 @@
+• Eventi calcio: calendario e disponibilità si aggiornano automaticamente anche a ridosso della partita.
+• Al Play vengono ricontrollate le alternative, con priorità alle sorgenti verificate e alla qualità più alta.
+• Corretta la lettura di alcuni collegamenti che impedivano l’avvio della diretta.

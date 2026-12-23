@@ -55,7 +55,7 @@ def _refresh_sources_if_due():
 
 def start_refresh(force=False):
     global _LAST_REFRESH
-    if time.time() - _LAST_REFRESH < 60 or not _LOCK.acquire(False):
+    if time.time() - _LAST_REFRESH < 25 or not _LOCK.acquire(False):
         return
     _LAST_REFRESH = time.time()
     def worker():
@@ -67,6 +67,9 @@ def start_refresh(force=False):
                     eventcalendar._SOURCE_CACHE.clear()
                     eventcalendar._SOURCE_RESULTS.clear()
             eventcalendar.refresh()
+            if eventcalendar.officialfixtures.managed():
+                _warm_art()
+                return
             _warm_art()
             _refresh_sources_if_due()
             # Independent of user focus, same real manifest/segment checks as Kodi.
@@ -114,6 +117,8 @@ def playback_candidates(item):
                 and fresh.get('time') == fixture.get('time')):
             sources = [dict(s, _origin='primary') for s in fresh.get('sources') or []]
             break
+    if route.startswith('vm:'):
+        sources=[]
     if route:
         try:
             known = {s.get('url') for s in sources}
