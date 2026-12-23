@@ -1,3 +1,10 @@
+## 2.0.14
+Novità dell’aggiornamento
+
+- Calendario degli eventi aggiornato in background, con orari italiani.
+- La disponibilità della visione è distinta dalla programmazione.
+- Miglioramenti alla sicurezza.
+
 ## 2.0.13
 Novità dell’aggiornamento
 

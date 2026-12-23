@@ -18,7 +18,7 @@ function fixture() {
   const env = {WRITER_TOKEN:'W'.repeat(43), CLIENT_TOKEN:'C'.repeat(43), PLAY_TOKEN:'P'.repeat(43),
     CATALOG:{getByName(name) {
       return {fetch(req, options) {
-        if (name === 'devices') return pair.fetch(typeof req === 'string' ? new Request(req,options) : req);
+        if (name === 'devices' || name === 'fixtures') return pair.fetch(typeof req === 'string' ? new Request(req,options) : req);
         return Response.json({name});
       }};
     }}};
@@ -28,6 +28,15 @@ function fixture() {
     }), env);
   return {call, env, devices};
 }
+test('fixtures: public metadata only, writer required', async () => {
+  const {call,env}=fixture();
+  const path='/v1/fixtures';
+  const event={id:'a:1',home:'A',away:'B',league:'Cup',start:new Date().toISOString(),state:'pre'};
+  const doc={version:1,updated:Math.floor(Date.now()/1000),events:[{...event,url:'secret'}]};
+  assert.equal((await call(path,env.CLIENT_TOKEN,doc,'PUT')).status,401);
+  assert.equal((await call(path,env.WRITER_TOKEN,doc,'PUT')).status,200);
+  assert.deepEqual((await (await call(path,'')).json()).events,[event]);
+});
 const req = '/v1/devices/request';
 const status = '/v1/devices/status';
 const admin = '/v1/devices';

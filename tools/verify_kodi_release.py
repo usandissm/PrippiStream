@@ -38,7 +38,7 @@ def main():
     runtime = ['channels/animeunity.py', 'core/tmdb.py', 'specials/setting.py', 'servers/streamingcommunityws.py'] + [
         'platformcode/' + name + '.py' for name in (
             '_fourk', 'prippihome', 'skyepg', 'sportchannels', 'tvchannels', 'changelog',
-            'taskpool', 'mediahosting', 'tgevents', 'eventavailability', 'eventcalendar',
+            'taskpool', 'mediahosting', 'tgevents', 'eventavailability', 'eventcalendar', 'officialfixtures', 'iptv_pool',
             'eventpresentation', 'eventquality', 'eventresolver', 'eventtime', 'eventartnet', 'liveepg',
             'profile_sync', 'profile_kodi', 'watch_history', 'subtitlepolicy', 'download_manager',
             'live_catalog', 'live_channel_name', 'live_iptv_direct_local', 'live_zap_toast',

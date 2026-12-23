@@ -569,6 +569,8 @@ def event_status(event, now=None, available=None, playing=False):
             from platformcode import eventcalendar
             state = eventcalendar.verified_state(route)
         available = True if state == 'available' else False if state == 'unavailable' else None
+    if event.get('official_fixture') and not event.get('calendar_url') and not event.get('sources'):
+        available = False
     if playing:
         text = 'IN ONDA · ' + event.get('time', '') + ' (Italia)'
     elif available and text.startswith('PROSSIMAMENTE'):
@@ -630,7 +632,7 @@ def prepare(events, now=None):
         event['sources'] = [s for s in raw.get('sources') or []
                             if isinstance(s, dict) and s.get('kind') in ('hls', 'web')
                             and str(s.get('url') or '').startswith(('http://', 'https://'))]
-        if not event['sources'] and not event.get('calendar_url'):
+        if not event['sources'] and not event.get('calendar_url') and not event.get('official_fixture'):
             continue
         status, start, rank = calendar(event, now)
         if rank == 3:

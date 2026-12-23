@@ -2585,7 +2585,16 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             try:
                 if (self._live_remote_active or xbmc.getCondVisibility('Window.IsActive(fullscreenvideo)')):
                     continue
-                from platformcode import eventpresentation
+                from platformcode import eventpresentation, officialfixtures, tgevents
+                if officialfixtures.refresh_if_due() and self._alive and not _shutdown_event.is_set():
+                    fresh = tgevents.build_row_items(tgevents.load_cached() or [])
+                    with self._rows_lock:
+                        idx = next((i for i,(label,_) in enumerate(self.rows_data)
+                                    if label == u'Eventi Calcio'), None)
+                        if idx is not None:
+                            self.rows_data[idx] = (u'Eventi Calcio', fresh)
+                    if idx is not None:
+                        self._rerender_live_row(idx, fresh)
                 with self._rows_lock:
                     rows = [(i, items) for i, (label, items) in enumerate(self.rows_data)
                             if label == u'Eventi Calcio']

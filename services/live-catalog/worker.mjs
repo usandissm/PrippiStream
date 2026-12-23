@@ -42,6 +42,11 @@ async function deviceAuthorized(req, env) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if(path==='/v1/fixtures'){
+      if(!['GET','PUT'].includes(req.method))return response({},405);
+      if(req.method==='PUT'&&!await authorized(req,env.WRITER_TOKEN))return response({},401);
+      return env.CATALOG.getByName('fixtures').fetch(req);
+    }
     if(routes.has(path)){
       if(req.method!==(path==='/v2/catalog'?'GET':'POST'))return response({},405);
       const token=deviceBearer(req);
@@ -318,6 +323,28 @@ export class LiveCatalog {
   }
   async fetch(req) {
     const path = new URL(req.url).pathname;
+    if(path==='/v1/fixtures'){
+      if(req.method==='GET'){
+        const data=await this.ctx.storage.get('fixtures');
+        return data?response(data):response({},404);
+      }
+      let incoming;
+      try{incoming=JSON.parse(await bounded(req,262144));}catch{return response({},400);}
+      if(incoming?.version!==1||!Number.isInteger(incoming.updated)||
+         Math.abs(Date.now()/1000-incoming.updated)>900||
+         !Array.isArray(incoming.events)||incoming.events.length>1000)return response({},400);
+      const events=[];
+      for(const row of incoming.events){
+        if(!row||typeof row.id!=='string'||!/^[-a-z0-9._:]{1,80}$/i.test(row.id)||!['pre','in'].includes(row.state)||
+           !['home','away','league'].every(k=>typeof row[k]==='string'&&row[k].length>0&&row[k].length<=120&&!/[\x00-\x1f]|https?:|magnet:/i.test(row[k]))||
+           typeof row.start!=='string'||!Number.isFinite(Date.parse(row.start))||
+           Math.abs(Date.now()-Date.parse(row.start))>4*86400000)return response({},400);
+        const {id,home,away,league,start,state}=row;
+        events.push({id,home,away,league,start:new Date(start).toISOString(),state});
+      }
+      await this.ctx.storage.put('fixtures',{version:1,updated:incoming.updated,events});
+      return response({ok:true});
+    }
     if(path==='/check-proof'){
       const token=deviceBearer(req), route=req.headers.get('x-route');
       if(!token||!routes.has(route))return response({},401);
