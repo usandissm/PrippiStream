@@ -118,7 +118,7 @@ permessi Tizen, bootstrap o asset locali del guscio.
 ```powershell
 & 'C:\tizen-studio\tools\ide\bin\tizen.bat' build-web -- .
 & 'C:\tizen-studio\tools\ide\bin\tizen.bat' package -t wgt -s MS -- .buildResult
-& 'C:\tizen-studio\tools\ide\bin\tizen.bat' install -n PrippiStreamTV.wgt -s local-example:26101 -- .buildResult
+& 'C:\tizen-studio\tools\ide\bin\tizen.bat' install -n PrippiStreamTV.wgt -s <IP_TV>:26101 -- .buildResult
 ```
 
 ## Preferenze audio/sottotitoli per contenuto
