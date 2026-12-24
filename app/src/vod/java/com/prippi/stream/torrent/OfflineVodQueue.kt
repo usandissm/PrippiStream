@@ -79,7 +79,8 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
             val item=ContentItem.fromJson(row.optJSONObject("item") ?: return@mapNotNull null)
             val key=row.getString("key")
             val done=row.optString("status")=="done"
-            val available=done && completeFile(row)!=null
+            val localFile=if(done) completeFile(row) else null
+            val available=localFile!=null
             val height=row.optInt("height")
             val total=row.optLong("expected")
             val bytes=row.optLong("done")
@@ -92,7 +93,8 @@ internal class OfflineVodQueue private constructor(private val context:Context) 
                 status,if(available)100f else OfflineVodPolicy.progress(bytes,total),
                 if(height==2160)"4K · 2160p" else "Full HD · 1080p",
                 if(done && !available)"File non disponibile" else row.optString("error"),
-                item.continueWatchingKey,item.season,item.episode,bytes,row.getJSONObject("item").toString(),
+                item.continueWatchingKey,item.season,item.episode,localFile?.length() ?: bytes,row.getJSONObject("item").toString(),
+                mediaPath=localFile?.absolutePath.orEmpty(),
                 offlineAvailable=available,expectedBytes=total,speedBytesPerSecond=if(key in running)row.optLong("speed") else 0)
         }
     }

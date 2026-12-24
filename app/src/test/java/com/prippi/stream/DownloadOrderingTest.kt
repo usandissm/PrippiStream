@@ -5,6 +5,20 @@ import org.junit.Test
 
 class DownloadOrderingTest {
     @Test
+    fun groupedRowsKeepFilmsSeparate() {
+        val groups = DownloadOrdering.groups(listOf(movie("one"), episode("b","show","A",2,3),
+            movie("two"), episode("a","show","A",1,2),episode("solo","other","B",1,1)))
+        assertEquals(listOf(listOf("one"),listOf("a","b"),listOf("two"),listOf("solo")),
+            groups.map { g -> g.map { it.key } })
+    }
+
+    @Test
+    fun durationUsesAllVideoSegments() {
+        assertEquals(12345L,playlistDuration(sequenceOf("#EXTM3U","#EXTINF:6.25,","v",
+            "#EXTINF:6.095,","v","#EXTINF:bad,","#EXT-X-ENDLIST")))
+    }
+
+    @Test
     fun `episodes of a series are grouped and ordered by season then episode`() {
         val input = listOf(
             episode("serie-a-s2e1", "serie-a", "Serie A", 2, 1),

@@ -1837,6 +1837,8 @@ def downloads_list():
         row = {key: entry[key] for key in fields if key in entry}
         row['content_item'] = _download_content(entry)
         row['offline_available'] = entry.get('status') == 'done' and downloads_db._has_playable_file(entry)
+        if row['offline_available']:
+            row['file_path'] = entry['file_path']
         rows.append(row)
     return rows
 

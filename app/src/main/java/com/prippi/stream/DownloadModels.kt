@@ -20,7 +20,11 @@ data class DownloadEntry(
     val offlineAvailable: Boolean = true,
     val expectedBytes: Long = 0,
     val speedBytesPerSecond: Long = 0,
+    val mediaPath: String = "",
 ) {
+    val seriesId: String get() = if (episode <= 0) "" else showKey.trim().ifBlank {
+        showTitle.trim().lowercase(Locale.ROOT)
+    }
     val displayTitle: String by lazy {
         if (showTitle.isNotBlank() && episode > 0) {
             listOf(
@@ -61,12 +65,19 @@ data class DownloadEntry(
             progress = json.optDouble("progress", 0.0).toFloat().coerceIn(0f, 100f),
             quality = json.optString("quality"),
             error = json.optString("error"),
-            showKey = json.optString("show_key"),
+            showKey = json.optString("show_key").let { fallback ->
+                if (json.optInt("episode") <= 0) fallback else
+                    ContinueWatchingPolicy.keyFor(fallback, json.optJSONObject("content_item")?.toString().orEmpty())
+                        .takeIf { it.startsWith("cw:series:") } ?: fallback
+            },
             season = json.optInt("season"),
             episode = json.optInt("episode"),
             totalBytes = json.optLong("total_bytes"),
             contentJson = json.optJSONObject("content_item")?.toString().orEmpty(),
             offlineAvailable = json.optBoolean("offline_available", true),
+            mediaPath = json.optString("file_path"),
+            expectedBytes = json.optLong("expected_bytes"),
+            speedBytesPerSecond = json.optLong("speed_bps"),
         )
     }
 }
@@ -75,34 +86,10 @@ data class DownloadEntry(
  * disturbing the position of movies or of other series in the download list.
  */
 internal object DownloadOrdering {
-    fun episodesChronologically(entries: List<DownloadEntry>): List<DownloadEntry> {
-        if (entries.size < 2) return entries
-
-        val groups = linkedMapOf<String, MutableList<IndexedValue<DownloadEntry>>>()
-        entries.forEachIndexed { index, entry ->
-            val seriesIdentity = entry.showKey.trim().ifBlank {
-                entry.showTitle.trim().lowercase(Locale.ROOT)
-            }
-            val isEpisode = entry.episode > 0 && seriesIdentity.isNotBlank()
-            val groupKey = if (isEpisode) "series:$seriesIdentity" else "item:$index"
-            groups.getOrPut(groupKey) { mutableListOf() }
-                .add(IndexedValue(index, entry))
-        }
-
-        return groups.values
-            .sortedBy { group -> group.first().index }
-            .flatMap { group ->
-                if (group.size > 1 && group.first().value.episode > 0) {
-                    group.sortedWith(
-                        compareBy<IndexedValue<DownloadEntry>>(
-                            { it.value.season },
-                            { it.value.episode },
-                            { it.index },
-                        ),
-                    ).map { it.value }
-                } else {
-                    group.map { it.value }
-                }
-            }
+    fun groups(entries: List<DownloadEntry>) = entries.groupBy {
+        if (it.seriesId.isNotBlank()) "series:${it.seriesId}" else "item:${it.key}"
+    }.values.map { group ->
+        if (group.size < 2) group else group.sortedWith(compareBy({ it.season }, { it.episode }))
     }
+    fun episodesChronologically(entries: List<DownloadEntry>) = groups(entries).flatten()
 }

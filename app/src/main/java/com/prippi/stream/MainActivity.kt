@@ -59,6 +59,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -802,6 +804,8 @@ private fun PrippiApp(
         return
     }
 
+    val homeColumn = rememberPageScrollState("home-mobile")
+    val homeScope = rememberCoroutineScope()
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -865,7 +869,11 @@ private fun PrippiApp(
                 ) {
                     NavigationBarItem(
                         selected = selectedRoot == AppPage.HOME,
-                        onClick = model::showHome,
+                        onClick = {
+                            if (state.page == AppPage.HOME) {
+                                homeScope.launch { homeColumn.scrollToItem(0) }
+                            } else model.showHome()
+                        },
                         icon = { Icon(Icons.Default.Home, contentDescription = null) },
                         label = { Text("Home") },
                     )
@@ -923,6 +931,7 @@ private fun PrippiApp(
             state.error?.let { ErrorState(it, model::loadHome) }
             when (state.page) {
                 AppPage.HOME -> HomePage(
+                    homeColumn,
                     state.homeRows,
                     state.loading,
                     { item ->
@@ -2618,6 +2627,17 @@ private fun TelevisionActionCard(
 }
 
 @Composable
+private fun rememberOfflineMovie(item: ContentItem, downloads: List<DownloadEntry>): Boolean {
+    if (item.isSeries || item.isEpisode || item.isLive) return false
+    val revision = remember(downloads) { OfflinePlaybackPolicy.availabilityRevision(downloads) }
+    var saved by remember(item.continueWatchingKey) { mutableStateOf(false) }
+    LaunchedEffect(item.continueWatchingKey, revision) {
+        saved = withContext(Dispatchers.Default) { OfflinePlaybackPolicy.find(item, downloads) != null }
+    }
+    return saved
+}
+
+@Composable
 private fun rememberOfflineEpisodes(episodes: List<ContentItem>, downloads: List<DownloadEntry>): Set<Int> {
     // Keep the last result visible during refresh; reset only for a new episode
     // list, whose indices refer to different rows (e.g. a season change).
@@ -2700,6 +2720,7 @@ private fun TelevisionDetail(
         episodes.filter { selectedSeason <= 0 || it.season == selectedSeason }
     }
     val offlineEpisodes = rememberOfflineEpisodes(visibleEpisodes, downloads)
+    val offlineMovie = rememberOfflineMovie(item, downloads)
     val detailScroll = rememberLazyListState()
     val primaryActionFocus = remember(item.stableKey) { FocusRequester() }
     LaunchedEffect(item.stableKey) {
@@ -2813,9 +2834,9 @@ private fun TelevisionDetail(
                             onClick = { onTrailer(item) },
                         )
                         TelevisionDetailActionButton(
-                            label = "Scarica",
-                            icon = Icons.Default.Download,
-                            onClick = { onDownload(item) },
+                            label = if (offlineMovie) "Disponibile offline" else "Scarica",
+                            icon = if (offlineMovie) Icons.Default.CheckCircle else Icons.Default.Download,
+                            onClick = { if (offlineMovie) onPlay(item, true) else onDownload(item) },
                         )
                         if (progressItem != null) {
                             TelevisionDetailActionButton(
@@ -3149,6 +3170,61 @@ private fun BrowseMacroCard(
     }
 }
 
+@Composable
+private fun DownloadSeriesHeader(group: List<DownloadEntry>, expanded: Boolean, tv: Boolean, toggle: () -> Unit) {
+    val first = group.first()
+    val complete = group.count { it.isComplete }
+    val active = group.count { it.isActive }
+    val bytes = group.sumOf { it.totalBytes }
+    val summary = buildList {
+        add(if (complete == group.size) "$complete episodi" else "$complete di ${group.size} disponibili")
+        val seasons = group.map { it.season }.distinct().size
+        if (seasons > 1) add("$seasons stagioni")
+        if (bytes > 0) add(formatBytes(bytes))
+    }.joinToString(" · ")
+    val shape = RoundedCornerShape(16.dp)
+    var focused by remember { mutableStateOf(false) }
+    val foreground = if (focused) Color(0xFF091728) else Color.White
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+        .onFocusChanged { focused = tv && it.isFocused }
+        .clip(shape).background(if (focused) Color.White else if (expanded) Color(0xFF1B334C) else Color(0xFF142437))
+        .clickable(onClickLabel = if (expanded) "Comprimi episodi" else "Mostra episodi", onClick = toggle)
+        .padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        AppImage(model = first.thumbnail, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(52.dp, 72.dp).clip(RoundedCornerShape(8.dp)))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(first.showTitle.ifBlank { first.title }, color = foreground, fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(summary, color = foreground.copy(alpha = 0.83f), style = MaterialTheme.typography.bodySmall)
+            if (complete != group.size) {
+                val issue = group.count { it.status == "error" || it.status == "done" && !it.offlineAvailable }
+                Text(buildList {
+                    if (active > 0) add("$active in corso o in coda")
+                    if (issue > 0) add("$issue con errori")
+                    if (group.any { it.status == "paused" }) add("In pausa")
+                }.joinToString(" · "), color = if (focused) foreground else Color(0xFFB7D9FF),
+                    style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            contentDescription = null, tint = foreground, modifier = Modifier.size(26.dp))
+    }
+}
+
+@Composable
+private fun CompletedDownloadInfo(entry: DownloadEntry) {
+    var details by remember(entry.key, entry.mediaPath) { mutableStateOf<DownloadMediaInfo?>(null) }
+    LaunchedEffect(entry.key, entry.mediaPath, entry.totalBytes) {
+        details = withContext(Dispatchers.IO) { DownloadMediaInfo.read(entry) }
+    }
+    val size = details?.bytes ?: entry.totalBytes
+    Text(buildList {
+        if (size > 0) add(formatBytes(size))
+        details?.let { add(if (it.durationMs > 0) formatDuration(it.durationMs) else "Durata non disponibile") }
+    }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DownloadsPage(
@@ -3214,9 +3290,8 @@ private fun DownloadsPage(
             },
         )
     }
-    val orderedEntries = remember(entries) {
-        DownloadOrdering.episodesChronologically(entries)
-    }
+    val groups = remember(entries) { DownloadOrdering.groups(entries) }
+    var expandedSeries by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val freeBytes = remember(entries) {
         runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L)
     }
@@ -3278,7 +3353,19 @@ private fun DownloadsPage(
             )
             HorizontalDivider()
         }
-        items(orderedEntries, key = { it.key }) { entry ->
+        groups.forEach { group ->
+            val grouped = group.size > 1
+            if (grouped) {
+                val id = group.first().seriesId
+                val open = id in expandedSeries
+                item(key = "series:$id") {
+                    DownloadSeriesHeader(group, open, isTelevision) {
+                        expandedSeries = ArrayList(expandedSeries).apply { if (open) remove(id) else add(id) }
+                    }
+                }
+                if (!open) return@forEach
+            }
+        items(group, key = { it.key }) { entry ->
             var active by remember(entry.key) { mutableStateOf(false) }
             var speedBytesPerSecond by remember(entry.key) { mutableStateOf(0.0) }
             var previousBytes by remember(entry.key) { mutableStateOf(entry.totalBytes) }
@@ -3297,7 +3384,7 @@ private fun DownloadsPage(
             ListItem(
                 headlineContent = {
                     Text(
-                        entry.displayTitle,
+                        if (grouped) entry.displayTitle.removePrefix(entry.showTitle + " · ") else entry.displayTitle,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Clip,
@@ -3319,12 +3406,14 @@ private fun DownloadsPage(
                             "queued" -> "In coda"
                             "downloading" -> "Download ${entry.progress.toInt()}%"
                             "waiting_network" -> "In attesa della rete · ${entry.progress.toInt()}%"
-                            "done" -> "Disponibile offline${entry.quality.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}"
+                            "done" -> if (!entry.offlineAvailable) "File non disponibile" else
+                                "Disponibile offline${entry.quality.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}"
                             "paused" -> "In pausa · ${entry.progress.toInt()}%"
                             "error" -> "Errore${entry.error.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}"
                             else -> entry.status
                         }
                         Text(status, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (entry.isComplete) CompletedDownloadInfo(entry)
                         if (entry.status in setOf("downloading", "paused") && (entry.totalBytes > 0L || entry.expectedBytes>0L)) {
                             val estimatedTotal = if(entry.expectedBytes>0)entry.expectedBytes else if (entry.progress > 0f) {
                                 (entry.totalBytes / (entry.progress / 100.0)).toLong()
@@ -3408,6 +3497,7 @@ private fun DownloadsPage(
                 ) { onPlay(entry) },
             )
             HorizontalDivider()
+        }
         }
     }
 }
@@ -4216,6 +4306,7 @@ private fun SearchHistoryRow(
 
 @Composable
 private fun HomePage(
+    columnState: androidx.compose.foundation.lazy.LazyListState,
     rows: List<HomeRow>,
     loading: Boolean,
     onClick: (ContentItem) -> Unit,
@@ -4256,7 +4347,6 @@ private fun HomePage(
     val navigationScope = rememberCoroutineScope()
     var activeRow by remember { mutableIntStateOf(targetRowIndex) }
     val restoredCardFocus = remember { FocusRequester() }
-    val columnState = rememberPageScrollState("home-mobile")
     LaunchedEffect(
         isTelevision,
         rows.isNotEmpty(),
@@ -5027,6 +5117,7 @@ private fun DetailPage(
         episodes.filter { (it.season.takeIf { season -> season > 0 } ?: 1) == selectedSeason }
     }
     val offlineEpisodes = rememberOfflineEpisodes(visibleEpisodes, downloads)
+    val offlineMovie = rememberOfflineMovie(item, downloads)
     val detailScroll = rememberPageScrollState("detail:" + item.continueWatchingKey)
     val hasEpisodePicker = item.isSeries || episodes.isNotEmpty()
     var plotExpanded by rememberSaveable(item.stableKey) { mutableStateOf(false) }
@@ -5099,9 +5190,11 @@ private fun DetailPage(
                             Text(continueWatchingActionLabel(item, progressItem))
                         }
                         if (!importedYoutube && (!hasEpisodePicker || item.isEpisode)) {
-                            TextButton(onClick = { onDownload(item) }) {
-                                Icon(Icons.Default.Download, contentDescription = null)
-                                Text(" Scarica")
+                            TextButton(onClick = { if (offlineMovie) onPlay(item, true) else onDownload(item) }) {
+                                val tint = if (offlineMovie) Color(0xFF81E3A0) else LocalContentColor.current
+                                Icon(if (offlineMovie) Icons.Default.CheckCircle else Icons.Default.Download,
+                                    contentDescription = null, tint = tint)
+                                Text(if (offlineMovie) " Disponibile offline" else " Scarica", color = tint)
                             }
                         }
                     }
