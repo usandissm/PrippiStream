@@ -121,6 +121,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -831,7 +832,7 @@ private fun PrippiApp(
                         }
                     }
                     if (state.page == AppPage.HOME) {
-                        IconButton(onClick = model::loadHome) {
+                        IconButton(onClick = model::refreshHome) {
                             Icon(Icons.Default.Refresh, contentDescription = "Aggiorna")
                         }
                     } else {
@@ -933,11 +934,13 @@ private fun PrippiApp(
                 AppPage.HOME -> HomePage(
                     homeColumn,
                     state.homeRows,
-                    state.loading,
+                    state.loading || state.homeUpdating,
                     { item ->
                         model.openHomeItem(item)
                     },
-                    model::loadHome,
+                    model::refreshHome,
+                    state.homeCanLoadMore,
+                    model::loadMoreHome,
                     isTelevision,
                     tvHomeFocusedRow,
                     tvHomeFocusedItem,
@@ -1126,12 +1129,14 @@ private fun TelevisionApp(
                 } else when (state.page) {
                     AppPage.HOME -> TelevisionHome(
                         rows = state.homeRows,
-                        loading = state.loading,
+                        loading = state.loading || state.homeUpdating,
                         onClick = { item ->
                             model.openHomeItem(item)
                         },
                         onPlay = { item -> model.play(item, false, play) },
-                        onRetry = model::loadHome,
+                        onRetry = model::refreshHome,
+                        canLoadMore = state.homeCanLoadMore,
+                        onLoadMore = model::loadMoreHome,
                         focusedRowId = homeFocusedRow,
                         focusedItemKey = homeFocusedItem,
                         focusRecoveryNonce = focusRecoveryNonce,
@@ -1423,6 +1428,8 @@ private fun TelevisionHome(
     onClick: (ContentItem) -> Unit,
     onPlay: (ContentItem) -> Unit,
     onRetry: () -> Unit,
+    canLoadMore: Boolean,
+    onLoadMore: () -> Unit,
     focusedRowId: String,
     focusedItemKey: String,
     focusRecoveryNonce: Int,
@@ -1461,6 +1468,7 @@ private fun TelevisionHome(
     val rowScroll = remember(owners) { owners.map { it.second } }
     val firstFocus = remember(focusRecoveryNonce) { FocusRequester() }
     val homeListState = rememberPageScrollState("home-tv")
+    HomePaging(homeListState, rows.size, canLoadMore, onLoadMore)
     DisposableEffect(rowIds, rowScroll) {
         onDispose { rows.forEachIndexed { index, row ->
             homeScrollPositions["home-tv-row:" + row.id] = rowScroll[index].firstVisibleItemIndex to rowScroll[index].firstVisibleItemScrollOffset
@@ -4305,12 +4313,34 @@ private fun SearchHistoryRow(
 }
 
 @Composable
+private fun HomePaging(
+    columnState: androidx.compose.foundation.lazy.LazyListState,
+    rowCount: Int,
+    canLoadMore: Boolean,
+    onLoadMore: () -> Unit,
+) {
+    val loadMore by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(columnState, rowCount, canLoadMore) {
+        if (!canLoadMore || rowCount == 0) return@LaunchedEffect
+        snapshotFlow { columnState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collectLatest { last ->
+                if (last >= 0 && last >= rowCount - 3) {
+                    delay(200)
+                    loadMore()
+                }
+            }
+    }
+}
+
+@Composable
 private fun HomePage(
     columnState: androidx.compose.foundation.lazy.LazyListState,
     rows: List<HomeRow>,
     loading: Boolean,
     onClick: (ContentItem) -> Unit,
     onRetry: () -> Unit,
+    canLoadMore: Boolean,
+    onLoadMore: () -> Unit,
     isTelevision: Boolean,
     focusedRowId: String,
     focusedItemKey: String,
@@ -4330,15 +4360,21 @@ private fun HomePage(
         }
         return
     }
+    HomePaging(columnState, rows.size, canLoadMore, onLoadMore)
     // Same Home entry policy for compact TV layouts.
     val targetRowIndex = rows.indexOfFirst { it.id == "continue_watching" && it.items.isNotEmpty() }
         .takeIf { it >= 0 } ?: rows.indexOfFirst { it.items.isNotEmpty() }.coerceAtLeast(0)
     val targetItemIndex = 0
-    val rowFirstFocus = remember(rows.map { it.id }) { rows.map { FocusRequester() } }
-    val rowStates = remember(rows.map { it.id }) { rows.map {
-        val saved = homeScrollPositions["home-mobile-row:" + it.id]
-        androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+    val rowIds = remember(rows) { rows.map { it.id } }
+    val rowOwners = remember { mutableMapOf<String, Pair<FocusRequester, androidx.compose.foundation.lazy.LazyListState>>() }
+    val owners = remember(rowIds) { rowIds.map { id ->
+        rowOwners.getOrPut(id) {
+            val saved = homeScrollPositions["home-mobile-row:$id"]
+            FocusRequester() to androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+        }
     } }
+    val rowFirstFocus = remember(owners) { owners.map { it.first } }
+    val rowStates = remember(owners) { owners.map { it.second } }
     DisposableEffect(rows.map { it.id }, rowStates) {
         onDispose { rows.forEachIndexed { index, row ->
             homeScrollPositions["home-mobile-row:" + row.id] = rowStates[index].firstVisibleItemIndex to rowStates[index].firstVisibleItemScrollOffset

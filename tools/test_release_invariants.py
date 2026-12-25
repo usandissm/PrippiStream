@@ -92,8 +92,8 @@ assert "isoformat(timespec='milliseconds')" in xbmc
 assert "first_newline = tail.find" in xbmc
 
 gradle = read("app/build.gradle.kts")
-assert 'versionCode = 133' in gradle
-assert 'versionName = "0.9.78"' in gradle
+assert 'versionCode = 134' in gradle
+assert 'versionName = "0.9.79"' in gradle
 assert "enableV1Signing = true" in gradle
 assert "enableV2Signing = true" in gradle
 assert "prippiRequireDiagnosticsRelay" in gradle
@@ -204,18 +204,15 @@ delivery = read(
 assert "notifyManualBackup(applicationContext, report)" in delivery
 
 bridge = read("app/src/main/python/bridge.py")
-assert "max_workers=2 if _APP_LOW_POWER else None" in bridge
-assert "max_new_rows=None" in bridge
-# The shipped archive API takes the count; duplicate labels are filtered by
-# the bridge before publication (there is no existing_labels argument).
-assert "progress_cb=publish_archive_row" in bridge
-assert "if key and key not in known:" in bridge
+assert "max_workers=1 if serial else None" in bridge
+assert "max_new_rows=count, start_index=cursor" in bridge
+assert "_merge_home_rows(_HOME_STATE['sc_rows'], fresh)" in bridge
+assert "def home_more():" in bridge
 assert "'complete': False" in bridge
-assert "home complete: %d rows" in bridge
 home_engine = read("app/src/main/python/engine/platformcode/prippihome.py")
 assert "max_workers=None, max_new_rows=None" in home_engine
 assert "int(max_workers) <= 1" in home_engine
-assert "entries_to_fetch = all_entries[:remaining]" in home_engine
-assert "SC_MAX_ROWS        = 30" in home_engine
+assert "entries_to_fetch = all_entries[start_index:start_index + remaining]" in home_engine
+assert "SC_MAX_ROWS        = 60" in home_engine
 
 print("Current release invariants: OK")

@@ -183,11 +183,13 @@ object PythonBridge {
     }
 
     /** Righe iniziali della Home nativa. */
-    fun home(): List<JSONObject> =
-        toList(bridge.callAttr("home_json").toString())
+    fun home(action: String = "read"): List<JSONObject> =
+        toList(bridge.callAttr("home_json", action).toString())
 
     fun homeProgressState(): JSONObject =
         JSONObject(bridge.callAttr("home_progress_state_json").toString())
+
+    fun requestMoreHome() { bridge.callAttr("home_more") }
 
     fun liveRows(): List<JSONObject> =
         toList(bridge.callAttr("live_rows_json").toString())

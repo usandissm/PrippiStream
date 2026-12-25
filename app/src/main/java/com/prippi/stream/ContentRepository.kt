@@ -4,10 +4,11 @@ import org.json.JSONObject
 
 class ContentRepository {
     fun refreshScDomain(): JSONObject = PythonBridge.refreshScDomain()
-    fun loadHome(): List<HomeRow> =
-        PythonBridge.home().map { HomeRow.fromJson(it) }.filter { it.items.isNotEmpty() }
+    fun loadHome(action: String = "read"): List<HomeRow> =
+        PythonBridge.home(action).map { HomeRow.fromJson(it) }.filter { it.items.isNotEmpty() }
 
     fun homeProgressState(): JSONObject = PythonBridge.homeProgressState()
+    fun requestMoreHome() = PythonBridge.requestMoreHome()
 
     fun liveRows(): List<HomeRow> =
         PythonBridge.liveRows().map { HomeRow.fromJson(it) }.filter { it.items.isNotEmpty() }

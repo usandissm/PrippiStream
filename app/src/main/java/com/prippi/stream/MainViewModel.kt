@@ -25,6 +25,8 @@ data class AppUiState(
     val resultsQuery: String = "",
     val searchOrigin: AppPage = AppPage.HOME,
     val homeRows: List<HomeRow> = emptyList(),
+    val homeCanLoadMore: Boolean = false,
+    val homeUpdating: Boolean = false,
     val liveRows: List<HomeRow> = emptyList(),
     val results: List<ContentItem> = emptyList(),
     val channels: List<ChannelInfo> = emptyList(),
@@ -95,7 +97,10 @@ class MainViewModel(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DetailSnapshot>?) =
             size > (if (lowPowerDevice) 6 else 12)
     }
-    private fun detailKey(item: ContentItem) = item.stableKey + "|" + item.toJson().optString("url")
+    private fun detailKey(item: ContentItem) = listOf(
+        item.stableKey, item.toJson().optString("url"), item.title,
+        item.posterUrl, item.backdropUrl, item.plot,
+    ).joinToString("|")
 
     private fun startProfileLoop() {
         if (profileLoop?.isActive == true) return
@@ -318,12 +323,16 @@ class MainViewModel(
         loadHome()
     }
 
-    fun loadHome() = runTask {
+    fun loadHome() = loadHome("open")
+    fun refreshHome() = loadHome("force")
+
+    private fun loadHome(action: String) = runTask {
+        state = state.copy(homeCanLoadMore = false, homeUpdating = true)
         val (rows, history) = withContext(Dispatchers.IO) {
-            val freshRows = repository.loadHome()
-            homeSnapshotStore.save(freshRows)
+            val freshRows = repository.loadHome(action)
             freshRows to repository.searchHistory()
         }
+        val updated = mergedHomeRows(state.homeRows, rows)
         // Il caricamento iniziale può terminare dopo che l'utente ha già
         // aperto Live (o un'altra schermata). In quel caso aggiorniamo solo
         // i dati Home: non dobbiamo riportare la pagina a HOME né cancellare
@@ -331,14 +340,14 @@ class MainViewModel(
         val keepCurrentPage = state.page != AppPage.HOME
         state = if (keepCurrentPage) {
             state.copy(
-                homeRows = withContinueWatching(rows),
+                homeRows = updated,
                 searchHistory = history,
             )
         } else {
             state.copy(
                 page = AppPage.HOME,
                 returnPage = AppPage.HOME,
-                homeRows = withContinueWatching(rows),
+                homeRows = updated,
                 results = emptyList(),
                 selectedItem = null,
                 detailOverview = "",
@@ -356,48 +365,65 @@ class MainViewModel(
         if (!keepCurrentPage) scheduleProgressiveHomeRefresh()
     }
 
-    private fun scheduleProgressiveHomeRefresh() {
+    private suspend fun mergedHomeRows(previous: List<HomeRow>, fresh: List<HomeRow>): List<HomeRow> = withContext(Dispatchers.IO) {
+        val key: (HomeRow) -> String = { it.title.trim().lowercase(java.util.Locale.ROOT) }
+        val byTitle = fresh.associateBy(key).toMutableMap()
+        val merged = previous.filterNot { it.id == CONTINUE_ROW_ID }.map { old ->
+            byTitle.remove(key(old)) ?: old
+        } + byTitle.values
+        reuseRows(previous, withContinueWatching(merged))
+    }
+
+    fun loadMoreHome() {
+        if (!state.homeCanLoadMore || state.page != AppPage.HOME || uiPaused) return
+        state = state.copy(homeCanLoadMore = false)
+        scheduleProgressiveHomeRefresh(requestMore = true)
+    }
+
+    private fun scheduleProgressiveHomeRefresh(requestMore: Boolean = false) {
         homeRefreshJob?.cancel()
         homeRefreshJob = viewModelScope.launch {
-            // L'addon compone la Home in due fasi: raccogli archivio e Anime
-            // mentre l'utente puo' gia' usare gli slider principali.
-            // Il backend low-power lavora con un pool ridotto ma completa
-            // comunque tutte le righe. Continuiamo a raccogliere lo snapshot
-            // progressivo finché quel lavoro serializzato può terminare.
-            // Non usiamo un numero fisso di refresh: su una rete lenta la
-            // raccolta dei generi SC puo' superare 20 secondi. Fermiamo il
-            // polling solo quando Python conferma che la seconda fase e' finita.
-            var lastProgress = ""
-            repeat(if (lowPowerDevice) 60 else 72) {
-                delay(if (lowPowerDevice) 5_000 else 2_500)
-                if (uiPaused || state.page != AppPage.HOME) return@launch
-                val (rows, progress) = runCatching {
-                    withContext(Dispatchers.IO) {
-                        val status = repository.homeProgressState()
-                        val marker = status.toString()
-                        val next = if (marker == lastProgress && !status.optBoolean("complete") && it % 4 != 0)
-                            emptyList() else repository.loadHome()
-                        lastProgress = marker
-                        next to status
-                    }
-                }.getOrElse {
-                    emptyList<HomeRow>() to org.json.JSONObject().put("complete", false)
+            var revision = -1
+            if (requestMore) {
+                try {
+                    withContext(Dispatchers.IO) { repository.requestMoreHome() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (exc: Exception) {
+                    AppDiagnostics.event("home_page_error=${exc.javaClass.simpleName}")
+                    return@launch
                 }
-                if (rows.isNotEmpty() && state.page == AppPage.HOME) {
-                    val previous = state.homeRows
-                    val nextRows = withContext(Dispatchers.IO) {
-                        reuseRows(previous, withContinueWatching(rows))
-                    }
-                    if (nextRows !== previous && previous === state.homeRows && state.page == AppPage.HOME && !uiPaused) {
-                        state = state.copy(homeRows = nextRows)
-                        withContext(Dispatchers.IO) { homeSnapshotStore.save(rows) }
-                        AppDiagnostics.event(
-                            "home_progressive rows=${rows.size} items=${rows.sumOf { it.items.size }}",
-                        )
-                    }
-                }
-                if (progress.optBoolean("complete", false)) return@launch
             }
+            repeat(72) {
+                if (uiPaused || state.page != AppPage.HOME) return@launch
+                try {
+                    val (fresh, status) = withContext(Dispatchers.IO) {
+                        val status = repository.homeProgressState()
+                        val changed = status.optInt("revision") != revision
+                        (if (changed) repository.loadHome() else emptyList()) to status
+                    }
+                    revision = status.optInt("revision")
+                    if (fresh.isNotEmpty()) {
+                        val previous = state.homeRows
+                        val rows = mergedHomeRows(previous, fresh)
+                        state = state.copy(homeRows = if (state.homeRows === previous) rows else
+                            withContinueWatching(rows.filterNot { it.id == CONTINUE_ROW_ID }))
+                        if (status.optBoolean("complete")) {
+                            withContext(Dispatchers.IO) { homeSnapshotStore.save(rows) }
+                        }
+                    }
+                    if (status.optBoolean("complete")) {
+                        state = state.copy(homeCanLoadMore = status.optBoolean("more"), homeUpdating = false)
+                        if (!status.optBoolean("anime_loading")) return@launch
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (exc: Exception) {
+                    AppDiagnostics.event("home_progressive_error=${exc.javaClass.simpleName}")
+                }
+                delay(if (lowPowerDevice) 2_500 else 1_250)
+            }
+            state = state.copy(homeUpdating = false)
         }
     }
 

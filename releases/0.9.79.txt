@@ -1,0 +1,2 @@
+La Home aggiorna anche le schede già presenti, senza perdere le righe durante un caricamento parziale.
+Altre righe si caricano man mano che scorri, con richieste limitate su TV.

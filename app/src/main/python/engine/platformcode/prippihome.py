@@ -696,7 +696,7 @@ ROW_STEP           = 10
 # MAX_ROWS: total row slots STATICALLY defined in PrippiHome.xml (1080i):
 # wraplist/list id 2000-2390 step 10 = 40 slots. Must NEVER exceed the XML
 # count: row 40+ would getControl() non-existent ids and raise.
-SC_MAX_ROWS        = 30
+SC_MAX_ROWS        = 60
 MAX_ROWS           = 40
 ARROW_PAGE_SIZE    = 1
 UPNEXT_COUNTDOWN   = 60   # seconds before episode end: show Up Next overlay
@@ -6278,6 +6278,12 @@ def _build_item(raw, host):
             it.infoLabels['tmdb_id'] = tmdb_id
         if imdb_id:
             it.infoLabels['imdb_id'] = imdb_id
+    try:
+        rating = float(raw.get('score') or raw.get('vote_average') or 0)
+        if 0 < rating <= 10:
+            it.infoLabels['rating'] = rating
+    except (ValueError, TypeError):
+        pass
     return it
 
 
@@ -7571,7 +7577,7 @@ def _fetch_main_rows(progress_cb=None):
                     seen_sliders.add(key)
 
                     items = []
-                    for raw in raw_titles[:20]:
+                    for raw in raw_titles[:30]:
                         try:
                             it = _build_item(raw, host)
                             if it:
@@ -7593,8 +7599,24 @@ def _fetch_main_rows(progress_cb=None):
     return rows, (sc.host if rows else host), homepage_data
 
 
+def _home_archive_entries(host, homepage_data):
+    curated = [
+        ('I Più Votati — Film', host + '/it/archive?sort=score&type=movie'),
+        ('I Più Votati — Serie TV', host + '/it/archive?sort=score&type=tv'),
+        ('I Più Visti — Film', host + '/it/archive?sort=views&type=movie'),
+        ('I Più Visti', host + '/it/archive?sort=views'),
+        ('Serie TV — Aggiornate di Recente', host + '/it/archive?sort=last_air_date&type=tv'),
+        ('Film — Aggiunti di Recente', host + '/it/archive?sort=created_at&type=movie'),
+    ]
+    genres = ((homepage_data or {}).get('props') or {}).get('genres') or []
+    return curated + [
+        (g['name'].strip(), host + '/it/archive?genre[]=' + str(g['id']))
+        for g in genres if isinstance(g, dict) and (g.get('name') or '').strip() and g.get('id')
+    ]
+
+
 def _fetch_archive_rows(host, homepage_data, existing_count,
-                        max_workers=None, max_new_rows=None, progress_cb=None):
+                        max_workers=None, max_new_rows=None, progress_cb=None, start_index=0):
     """Fetch curated + genre archive rows (the slower second phase).
 
     Runs after the main rows are already on-screen so it never delays the
@@ -7606,26 +7628,12 @@ def _fetch_archive_rows(host, homepage_data, existing_count,
     try:
         import threading as _threading
 
-        # Curated entries come first (pinned order), then SC genres
-        _CURATED = [
-            ('I Più Votati — Film',              host + '/it/archive?sort=score&type=movie'),
-            ('I Più Votati — Serie TV',          host + '/it/archive?sort=score&type=tv'),
-            ('I Più Visti — Film',               host + '/it/archive?sort=views&type=movie'),
-            ('I Più Visti',                      host + '/it/archive?sort=views'),
-            ('Serie TV — Aggiornate di Recente', host + '/it/archive?sort=last_air_date&type=tv'),
-            ('Film — Aggiunti di Recente',       host + '/it/archive?sort=created_at&type=movie'),
-        ]
-        genres_list = (homepage_data.get('props') or {}).get('genres') or [] if homepage_data else []
-        _genre_entries = [
-            ((g.get('name') or '').strip(), host + '/it/archive?genre[]=' + str(g.get('id')))
-            for g in genres_list if (g.get('name') or '').strip() and g.get('id')
-        ]
-        all_entries = _CURATED + _genre_entries  # curated first
+        all_entries = _home_archive_entries(host, homepage_data)
 
         remaining = SC_MAX_ROWS - existing_count
         if max_new_rows is not None:
             remaining = min(remaining, max(0, int(max_new_rows)))
-        entries_to_fetch = all_entries[:remaining]
+        entries_to_fetch = all_entries[start_index:start_index + remaining]
 
         # results_map preserves insertion order (curated before genres)
         results_map = {}

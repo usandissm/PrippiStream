@@ -23,8 +23,15 @@ _HOME_LOCK = threading.Lock()
 _HOME_STATE = {
     'sc_rows': None,
     'anime_items': None,
+    'anime_loading': False,
     'loading': False,
     'complete': False,
+    'host': '',
+    'homepage': None,
+    'archive_cursor': 0,
+    'archive_total': 0,
+    'revision': 0,
+    'refresh_at': 0,
 }
 _LIVE_LOCK = threading.Lock()
 _LIVE_LOADING = False
@@ -471,14 +478,15 @@ def _detail_metadata(item_dict):
             _DETAIL_CACHE[cache_key] = {'metadata': dict(metadata), 'ts': now}
 
     enriched_info = dict(info)
+    sc_home_card = source.get('_app_sc_home_card') is True
     for key in ('plot', 'year', 'genre', 'rating', 'runtime', 'mpaa', 'premiered',
                 'country', 'studio', 'director', 'cast'):
         value = metadata.get(key)
-        if value not in ('', None, [], {}):
+        if value not in ('', None, [], {}) and not (sc_home_card and key in ('plot', 'year', 'rating') and info.get(key)):
             enriched_info[key] = value
     source['infoLabels'] = enriched_info
     for key in ('thumbnail', 'fanart'):
-        if metadata.get(key):
+        if metadata.get(key) and not (sc_home_card and source.get(key)):
             source[key] = metadata[key]
     return source
 
@@ -850,11 +858,13 @@ def resolve(item_dict):
     return payload
 
 
-def _home_row_id(label, index):
+def _home_row_id(label):
     """ID stabile per Compose, derivato dal titolo ufficiale della riga addon."""
     import re
-    slug = re.sub(r'[^a-z0-9]+', '_', str(label or '').lower()).strip('_')
-    return 'addon_%02d_%s' % (index, slug or 'row')
+    import hashlib
+    title = str(label or '').strip().casefold()
+    slug = re.sub(r'[^a-z0-9]+', '_', title).strip('_')
+    return 'addon_%s_%s' % (slug or 'row', hashlib.sha256(title.encode()).hexdigest()[:10])
 
 
 def _home_payload(sc_rows, anime_items=None):
@@ -871,10 +881,16 @@ def _home_payload(sc_rows, anime_items=None):
     if anime_items:
         from platformcode import prippihome
         rows.append((prippihome._ANIME_ROW_LABEL, anime_items))
+    def encode(items):
+        cards = _items_to_list(items)
+        for card in cards:
+            if card.get('channel') == 'streamingcommunity':
+                card['_app_sc_home_card'] = True
+        return cards
     return [
-        {'id': _home_row_id(label, index), 'title': label,
-         'items': _items_to_list(items)}
-        for index, (label, items) in enumerate(rows) if items
+        {'id': _home_row_id(label), 'title': label,
+         'items': encode(items)}
+        for label, items in rows if items
     ]
 
 
@@ -884,127 +900,100 @@ def home_progress_state():
         rows = _HOME_STATE.get('sc_rows') or []
         return {
             'loading': bool(_HOME_STATE.get('loading')),
-            'complete': bool(_HOME_STATE.get('complete')),
+            'complete': bool(_HOME_STATE['complete']),
+            'anime_loading': _HOME_STATE['anime_loading'],
+            'more': _HOME_STATE['archive_cursor'] < _HOME_STATE['archive_total'],
+            'revision': _HOME_STATE['revision'],
             'rows': len(rows),
             'anime': len(_HOME_STATE.get('anime_items') or []),
         }
 
 
-def _fill_home_background(host, homepage_data, main_rows, need_archive):
-    """Seconda fase Home 2.0: archivio SC e AnimeUnity, senza bloccare la UI."""
+def _merge_home_rows(previous, fresh):
+    """Update successful rows in place; a timeout is not a deletion."""
+    rows = {str(label).strip().casefold(): (label, items)
+            for label, items in previous or [] if items}
+    for label, items in fresh or []:
+        if items:
+            rows[str(label).strip().casefold()] = (label, items)
+    return list(rows.values())
+
+
+def _fill_home_background(refresh):
     from platformcode import logger, prippihome
-    sc_rows = list(main_rows or [])
-    completed = False
     try:
-        if need_archive and host:
-            if _APP_LOW_POWER:
-                # Leave the first rows completely uncontended while Compose
-                # establishes focus and decodes the first visible textures.
-                time.sleep(3.0)
+        if refresh:
+            fresh, host, homepage = prippihome._fetch_main_rows()
+            with _HOME_LOCK:
+                if fresh:
+                    _HOME_STATE['sc_rows'] = _merge_home_rows(_HOME_STATE['sc_rows'], fresh)
+                    _HOME_STATE['revision'] += 1
+                if host:
+                    _HOME_STATE['host'] = host
+                if homepage and (homepage.get('props') or {}).get('genres'):
+                    _HOME_STATE['homepage'] = homepage
+                _HOME_STATE['archive_cursor'] = 0
 
-            # Gli snapshot vecchi/low-power potevano contenere solo il primo
-            # lotto. Recupera i metadata correnti (inclusi i generi) e fonde
-            # eventuali slider nuovi prima di completare l'archivio.
-            if not homepage_data:
-                try:
-                    fresh_rows, fresh_host, homepage_data = prippihome._fetch_main_rows()
-                    if fresh_host:
-                        host = fresh_host
-                    known = {
-                        str(label or '').strip().lower()
-                        for label, _items in sc_rows
-                    }
-                    for label, items in fresh_rows or []:
-                        key = str(label or '').strip().lower()
-                        if key and key not in known:
-                            sc_rows.append((label, items))
-                            known.add(key)
-                except Exception as exc:
-                    logger.error('[bridge] home refresh main rows: %s' % exc)
-
-            archive_rows_by_index = {}
-            archive_lock = threading.Lock()
-
-            def publish_archive_row(index, label, items):
-                """Espone subito ciascuna riga SC pronta, senza aspettare tutte.
-
-                L'ordine finale viene comunque normalizzato dalla raccolta
-                completa qui sotto; durante il caricamento preferiamo mostrare
-                risultati utilizzabili alla Home vuota.
-                """
-                with archive_lock:
-                    archive_rows_by_index[index] = (label, items)
-                    partial = [archive_rows_by_index[key]
-                               for key in sorted(archive_rows_by_index)]
-                known = {str(label or '').strip().lower() for label, _items in sc_rows}
-                visible = list(sc_rows)
-                for partial_label, partial_items in partial:
-                    key = str(partial_label or '').strip().lower()
-                    if key and key not in known:
-                        visible.append((partial_label, partial_items))
-                        known.add(key)
-                with _HOME_LOCK:
-                    _HOME_STATE['sc_rows'] = visible
-                    _HOME_STATE['anime_items'] = _HOME_STATE.get('anime_items')
-
-            archive_rows = prippihome._fetch_archive_rows(
-                host,
-                homepage_data,
-                len(sc_rows),
-                max_workers=2 if _APP_LOW_POWER else None,
-                max_new_rows=None,
-                progress_cb=publish_archive_row,
-            ) or []
-            known = {
-                str(label or '').strip().lower()
-                for label, _items in sc_rows
-            }
-            for label, items in archive_rows:
-                key = str(label or '').strip().lower()
-                if key and key not in known:
-                    sc_rows.append((label, items))
-                    known.add(key)
-        anime_items = prippihome._fetch_anime_row() or []
         with _HOME_LOCK:
-            _HOME_STATE['sc_rows'] = sc_rows
-            _HOME_STATE['anime_items'] = anime_items
-        # Come nella Home Kodi, completa in background i metadati TMDB delle
-        # righe gia' visibili. Le chiamate progressive di home() serializzano
-        # gli stessi Item aggiornati, quindi anno/voto/poster compaiono senza
-        # rallentare il primo frame dell'app.
-        if not _APP_LOW_POWER:
-            for _label, items in sc_rows:
-                if not items or (items[0].infoLabels or {}).get('_enr'):
-                    continue
-                try:
-                    prippihome._tmdb_enrich_validated(items)
-                    for it in items:
-                        it.infoLabels['_enr'] = 1
-                except Exception as exc:
-                    logger.error('[bridge] home enrich %s: %s' % (_label, exc))
-        if sc_rows:
-            prippihome._cache['data'] = sc_rows
-            prippihome._cache['ts'] = time.time()
-            prippihome._snapshot_write(sc_rows, host)
-        completed = True
-        logger.info('[bridge] home complete: %d rows' % len(sc_rows))
+            host, homepage, cursor = (_HOME_STATE[k] for k in ('host', 'homepage', 'archive_cursor'))
+        if host:
+            total = min(50, len(prippihome._home_archive_entries(host, homepage)))
+            count = min(4 if _APP_TELEVISION or _APP_LOW_POWER else 6, max(0, total - cursor))
+            if count:
+                serial = _APP_TELEVISION or _APP_LOW_POWER
+                def publish_row(_index, label, items):
+                    with _HOME_LOCK:
+                        _HOME_STATE['sc_rows'] = _merge_home_rows(
+                            _HOME_STATE['sc_rows'], [(label, items)])
+                        _HOME_STATE['revision'] += 1
+
+                archive = prippihome._fetch_archive_rows(
+                    host, homepage, 0, max_workers=1 if serial else None,
+                    max_new_rows=count, start_index=cursor, progress_cb=publish_row if serial else None)
+                with _HOME_LOCK:
+                    _HOME_STATE['sc_rows'] = _merge_home_rows(_HOME_STATE['sc_rows'], archive)
+                    _HOME_STATE['archive_cursor'] = cursor + count
+                    _HOME_STATE['archive_total'] = total
+                    _HOME_STATE['revision'] += 1
+            else:
+                with _HOME_LOCK:
+                    _HOME_STATE['archive_total'] = total
+
+        with _HOME_LOCK:
+            rows = list(_HOME_STATE['sc_rows'] or [])
+        if rows and host:
+            prippihome._snapshot_write(rows, host)
+        logger.info('[bridge] home batch: %d rows' % len(rows))
     except Exception as exc:
-        logger.error('[bridge] home background: %s' % exc)
+        logger.error('[bridge] home batch: %s' % exc)
     finally:
         with _HOME_LOCK:
             _HOME_STATE['loading'] = False
-            _HOME_STATE['complete'] = completed
+            _HOME_STATE['complete'] = True
+            _HOME_STATE['revision'] += 1
 
 
-def home():
-    """Home Android dal data-layer ufficiale di ``PrippiHomeWindow``.
+def _fill_home_anime():
+    from platformcode import logger, prippihome
+    try:
+        items = prippihome._fetch_anime_row() or []
+        if items:
+            with _HOME_LOCK:
+                _HOME_STATE['anime_items'] = items
+                _HOME_STATE['revision'] += 1
+    except Exception as exc:
+        logger.error('[bridge] home anime: %s' % exc)
+    finally:
+        with _HOME_LOCK:
+            _HOME_STATE['anime_loading'] = False
+            _HOME_STATE['revision'] += 1
 
-    Restituisce subito snapshot/slider principali e completa archivio + Anime
-    in background. Le chiamate successive raccolgono le righe gia' pronte.
-    """
+
+def home(action='read', payload=True):
+    """Cache-first read; refresh and scroll demand schedule one worker at a time."""
     global _FOURK_STARTED
     init()
-    from platformcode import config, logger, prippihome
+    from platformcode import config, prippihome
 
     if (not _APP_LOW_POWER and config.get_setting('show_4k_row') is True and
             not _FOURK_STARTED):
@@ -1012,64 +1001,28 @@ def home():
         threading.Thread(target=prippihome._fourk.build_4k_index, daemon=True).start()
 
     with _HOME_LOCK:
-        cached_rows = _HOME_STATE['sc_rows']
-        cached_anime = _HOME_STATE['anime_items']
-        loading = _HOME_STATE['loading']
-        complete = _HOME_STATE['complete']
-    if cached_rows is not None:
-        if not loading and not complete:
-            _unused_rows, _unused_ts, retry_host = prippihome._snapshot_read()
-            if retry_host:
-                with _HOME_LOCK:
-                    if not _HOME_STATE['loading'] and not _HOME_STATE['complete']:
-                        _HOME_STATE['loading'] = True
-                        threading.Thread(
-                            target=_fill_home_background,
-                            args=(retry_host, None, list(cached_rows), True),
-                            daemon=True,
-                        ).start()
-        return _home_payload(cached_rows, cached_anime)
-
-    snapshot_rows, _snapshot_ts, snapshot_host = prippihome._snapshot_read()
-    host = snapshot_host
-    homepage_data = None
-    # Uno snapshot presente non è necessariamente completo: le vecchie build
-    # low-power salvavano solo tre righe aggiuntive e poi non le completavano.
-    need_archive = len(snapshot_rows or []) < prippihome.SC_MAX_ROWS
-    if snapshot_rows:
-        main_rows = snapshot_rows
-    else:
-        try:
-            main_rows, host, homepage_data = prippihome._fetch_main_rows()
-        except Exception as exc:
-            logger.error('[bridge] home main: %s' % exc)
-            main_rows = []
-
-        # Rete di sicurezza se la struttura delle pagine slider cambia.
-        if not main_rows:
-            ch = __import__('channels.streamingcommunity', fromlist=['streamingcommunity'])
-            main_rows = []
-            for title, category in (
-                ('Film aggiunti di recente', 'peliculas'),
-                ('Serie TV aggiunte di recente', 'series'),
-            ):
-                try:
-                    items = ch.newest(category) or []
-                    if items:
-                        main_rows.append((title, items))
-                except Exception as exc:
-                    logger.error('[bridge] home fallback %s: %s' % (category, exc))
-
-    with _HOME_LOCK:
-        _HOME_STATE['sc_rows'] = list(main_rows or [])
-        if not loading:
+        cold = _HOME_STATE['sc_rows'] is None
+        if cold:
+            snapshot, _ts, host = prippihome._snapshot_read()
+            _HOME_STATE['sc_rows'] = _merge_home_rows([], snapshot)
+            _HOME_STATE['host'] = host
+        now = time.monotonic()
+        refresh = cold or action == 'force' or (
+            action == 'open' and now - _HOME_STATE['refresh_at'] >= 300)
+        more = (action == 'more' and
+                _HOME_STATE['archive_cursor'] < _HOME_STATE['archive_total'])
+        if (refresh or more) and not _HOME_STATE['loading']:
+            if refresh:
+                _HOME_STATE['refresh_at'] = now
             _HOME_STATE['loading'] = True
-            threading.Thread(
-                target=_fill_home_background,
-                args=(host, homepage_data, list(main_rows or []), need_archive),
-                daemon=True,
-            ).start()
-    return _home_payload(main_rows)
+            _HOME_STATE['complete'] = False
+            threading.Thread(target=_fill_home_background, args=(refresh,), daemon=True).start()
+        if cold:
+            _HOME_STATE['anime_loading'] = True
+            threading.Thread(target=_fill_home_anime, daemon=True).start()
+        rows = list(_HOME_STATE['sc_rows'])
+        anime = _HOME_STATE['anime_items']
+    return _home_payload(rows, anime) if payload else None
 
 
 def _refresh_live_background():
@@ -2160,8 +2113,11 @@ def fhd_for_4k_json(item_json='{}'):
     return json.dumps(fhd_for_4k(json.loads(item_json or '{}')), ensure_ascii=False)
 
 
-def home_json():
-    return json.dumps(home(), ensure_ascii=False)
+def home_json(action='read'):
+    return json.dumps(home(action), ensure_ascii=False)
+
+def home_more():
+    home('more', payload=False)
 
 
 def home_progress_state_json():
