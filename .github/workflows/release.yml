@@ -35,3 +35,5 @@ jobs:
         run: python tools/verify_kodi_release.py
       - name: Verify Home header keyboard navigation
         run: python tools/test_home_header_navigation.py
+      - name: Verify search catalogue behaviour
+        run: python tools/test_search_catalogues.py

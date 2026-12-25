@@ -1,3 +1,10 @@
+## 2.0.16
+Novità dell’aggiornamento
+
+- Ricerca semplificata: risultati progressivi e meno attese.
+- Continua a guardare si aggiorna al ritorno dal player.
+- Navigazione più affidabile tra le righe della Home.
+
 ## 2.0.15
 Novità dell’aggiornamento
 

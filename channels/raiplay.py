@@ -5,7 +5,7 @@
 
 from core.item import Item
 import datetime, xbmc
-import requests, sys
+import re, requests, sys
 
 from core import jsontools, scrapertools, support, httptools
 from platformcode import logger
@@ -101,13 +101,83 @@ def search(item, text):
     }
 
     try:
-        res = requests.post(url, json=payload, headers=headers).json()
+        res = requests.post(url, json=payload, headers=headers, timeout=7).json()
         item.data = res.get("agg", {}).get("titoli", {}).get("cards", [])
+        if getattr(item, '_app_relevant_search', False):
+            item.data = relevant_search_cards(item.data, text)
         return addinfo(item.data, item)
 
     except Exception as e:
         support.logger.error("Errore ricerca RaiPlay: %s" % e)
         return []
+
+
+def exact_program(item, text):
+    """Look up the canonical programme independently of the search index."""
+    words = re.findall(r'[^\W_]+', str(text or '').casefold())
+    if not words or len(words) > 8:
+        return []
+    slug = ''.join(words)
+    if not slug.isascii() or not 2 <= len(slug) <= 64:
+        return []
+    try:
+        response = requests.get(host + '/programmi/' + slug + '.json', timeout=(3, 5))
+        if response.status_code != 200:
+            return []
+        doc = response.json()
+        info = doc.get('program_info') or {}
+        title = info.get('name') or ''
+        if re.findall(r'[^\W_]+', title.casefold()) != words or not info.get('path_id'):
+            return []
+        if info.get('layout') != 'multi' or not doc.get('blocks'):
+            return []
+        url = getUrl('/programmi/' + slug)
+        video_url = getUrl(info['path_id'])
+        return [item.clone(title=support.typo(title, 'bold'), fulltitle=title,
+                           show=title, contentSerieName=title, contentType='tvshow',
+                           url=url, video_url=video_url, action='episodios',
+                           **program_presentation(info))]
+    except (ValueError, TypeError, AttributeError, requests.RequestException):
+        return []
+
+
+def relevant_search_cards(cards, text):
+    """Skip fuzzy matches the Android bridge would discard after enrichment."""
+    def normalized(value):
+        return ' '.join(re.findall(r'[^\W_]+', str(value or '').casefold()))
+    query = normalized(text)
+    if not query:
+        return []
+    selected = []
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        title = normalized(card.get('titolo') or card.get('name') or card.get('episode_title'))
+        if not title or (' ' + query + ' ' not in ' ' + title + ' '
+                         and not query.startswith(title + ' ')):
+            continue
+        selected.append((title != query, card))
+    return [card for _, card in sorted(selected, key=lambda match: match[0])[:12]]
+
+
+def program_presentation(info):
+    images = info.get('images') or {}
+    landscape = images.get('landscape') or ''
+    portrait = images.get('portrait_logo') or images.get('portrait') or landscape
+    description = info.get('description') or ''
+    return dict(thumbnail=getUrl(portrait), fanart=getUrl(landscape), plot=description)
+
+
+def programme_info(video_url):
+    from urllib.parse import urlsplit
+    parsed = urlsplit(video_url)
+    if parsed.scheme != 'https' or parsed.netloc != urlsplit(host).netloc or not re.fullmatch(
+            r'/programmi/[a-zA-Z0-9_-]+\.json', parsed.path):
+        return {}
+    response = requests.get(video_url, timeout=(3, 5))
+    if response.status_code != 200:
+        return {}
+    return response.json().get('program_info') or {}
 
 
 def peliculas(item):
@@ -306,31 +376,37 @@ def addinfo(items, item):
         if key.get('type','') == 'RaiPlay Link Item':
             return ''
         
+        search_card = key if getattr(item, '_app_relevant_search', False) and key.get('titolo') else None
         if key.get('titolo', ''):
-            key = requests.get(getUrl(key['path_id'])).json()['program_info']
+            key = requests.get(getUrl(key['path_id']), timeout=6).json()['program_info']
 
-        if 'info_url' in key:
-            info = requests.get(getUrl(key['info_url']))
+        inline_episode = (getattr(item, '_app_rai_inline_episodes', False)
+                          and key.get('type') == 'RaiPlay Video Item'
+                          and key.get('path_id') and key.get('images'))
+        if inline_episode:
+            info = key
+        elif 'info_url' in key and not search_card:
+            info = requests.get(getUrl(key['info_url']), timeout=5)
             if info.status_code != 200:
                 info = {}
             else:
                 info = info.json()
         else:
-            info = {}
+            info = key if search_card else {}
         
         details = info.get('details',{})
         for detail in details:
             if detail['key'] == 'season':
-                s = scrapertools.find_single_match(detail['value'], '(\d+)')
+                s = scrapertools.find_single_match(str(detail['value']), r'(\d+)')
                 if s: season = int(s)
             if detail['key'] == 'episode':
-                e = scrapertools.find_single_match(detail['value'], '(\d+)')
+                e = scrapertools.find_single_match(str(detail['value']), r'(\d+)')
                 if e: episode = int(e)
 
         images = info.get('images', {})
         fanart = images.get('landscape', '')
         thumb = images.get('portrait_logo', '')
-        if not thumb: thumb = fanart
+        if not thumb: thumb = fanart or ((search_card or {}).get('immagine') or '')
         title = key.get('name', '')
         if key.get('episode_title'):
             title = key.get('episode_title')
@@ -349,7 +425,7 @@ def addinfo(items, item):
                         video_url=getUrl(key['path_id']),
                         season=season,
                         episode=episode,
-                        plot=info.get('description', ''),
+                        plot=info.get('description') or (key.get('vanity', '') if inline_episode else ''),
                         order=n)
 
         if 'Genere' not in key.get('sub_type', '') and ('layout' not in key or key['layout'] == 'single'):
@@ -357,6 +433,7 @@ def addinfo(items, item):
             it.contentTitle = it.fulltitle
         else:
             it.action = 'episodios'
+            it.contentType = 'tvshow'
             it.contentSerieName = it.fulltitle
         return it
 
@@ -364,8 +441,13 @@ def addinfo(items, item):
     with futures.ThreadPoolExecutor() as executor:
         itlist = [executor.submit(itInfo, n, it, item) for n, it in enumerate(items)]
         for res in futures.as_completed(itlist):
-            if res.result():
-                itemlist.append(res.result())
+            try:
+                match = res.result()
+                if match:
+                    itemlist.append(match)
+            except Exception:
+                if not getattr(item, '_app_relevant_search', False):
+                    raise
     itemlist.sort(key=lambda it: it.order)
     return itemlist
 

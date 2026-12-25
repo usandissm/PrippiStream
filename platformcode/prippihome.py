@@ -3081,6 +3081,8 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             # RE-rendering an already-populated wraplist (done in _refresh_cw_row).
             wl.setVisible(True)
             wl.addItems([_item_to_li(it) for it in items])
+            # Empty rows hide the group as well as the content.
+            self.getControl(ROW_GROUP_BASE + i * ROW_STEP).setVisible(True)
             perf.mark('home.row_populate_ms row=%d n=%d' % (i, len(items)), _t0)
         except Exception as exc:
             # Only allow retry for transient errors, NOT for missing XML controls.
@@ -3473,24 +3475,27 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             self._populate_navigation_window(i)
             self._schedule_hero(i)
 
-    def _focus_first_content_row(self):
-        """Leave the header through a real populated row, never a fixed CW slot."""
-        for row in range(min(self._num_rows, len(self.rows_data))):
-            if not self.rows_data[row][1]:
+    def _focus_content_rows(self, rows):
+        """Skip hidden/repainting Live rows, not just empty data slots."""
+        for row in rows:
+            if not 0 <= row < min(self._num_rows, len(self.rows_data)) or not self.rows_data[row][1]:
                 continue
             control_id = ROW_WRAPLIST_BASE + row * ROW_STEP
             try:
-                self.getControl(control_id)
                 self._populate_navigation_window(row)
+                if not self.getControl(control_id).size():
+                    continue
                 self.setFocusId(control_id)
             except Exception as exc:
-                logger.debug('[PrippiHome] header navigation row=%s: %s' % (
-                    row, type(exc).__name__))
+                logger.debug('[PrippiHome] navigation row=%s: %s' % (row, type(exc).__name__))
                 continue
             self._last_focused_row = row
             self._schedule_hero(row)
             return True
         return False
+
+    def _focus_first_content_row(self):
+        return self._focus_content_rows(range(min(self._num_rows, len(self.rows_data))))
 
     def onAction(self, action):
         aid = action.getId()
@@ -3587,12 +3592,7 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         # card. Prima freccia → aggancia la prima riga popolata, da lì la
         # navigazione prosegue normale. Su TV senza mouse non scatta mai.
         if aid in (ACTION_UP, ACTION_DOWN, ACTION_LEFT, ACTION_RIGHT) and not self.getFocusId():
-            cw_empty = not (self.rows_data and self.rows_data[0][1])
-            new_row = 1 if (cw_empty and self._num_rows > 1) else 0
-            self._populate_navigation_window(new_row)
-            self.setFocusId(ROW_WRAPLIST_BASE + new_row * ROW_STEP)
-            self._last_focused_row = new_row
-            self._schedule_hero(new_row)
+            self._focus_first_content_row()
             return
 
         # Context menu (C / long-press) on a download tile → same Play/Delete menu
@@ -3663,87 +3663,22 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
                 t.start()
             return
 
-        # Full remote-control navigation (onAction replaces XML nav entirely)
-        if aid == ACTION_UP:
+        # Route vertical movement through controls that can actually take focus.
+        if aid in (ACTION_UP, ACTION_DOWN):
             fid = self.getFocusId()
-            i = self._row_from_nav_fid(fid)
-            if i >= 0:
-                if i > 0:
-                    new_row = i - 1
-                    # Skip empty rows going upward
-                    cw_empty = self.rows_data and not self.rows_data[0][1]
-                    while (new_row > 0 and
-                           new_row < len(self.rows_data) and
-                           not self.rows_data[new_row][1]):
-                        new_row -= 1
-                    # Skip row 0 (CW) if it is empty
-                    if new_row == 0 and cw_empty:
-                        self.setFocusId(CLOSE_BTN)
-                        return
-                    self._populate_navigation_window(new_row)
-                    self.setFocusId(ROW_WRAPLIST_BASE + new_row * ROW_STEP)
-                    self._last_focused_row = new_row
-                    self._schedule_hero(new_row)
-                else:
-                    self.setFocusId(CLOSE_BTN)   # first row → EXIT button
-                return
-            return
-
-        if aid == ACTION_DOWN:
-            fid = self.getFocusId()
-            if fid in (SEARCH_BTN_HOME, BROWSE_BTN_HOME, SETTINGS_BTN, CLOSE_BTN):
+            if aid == ACTION_DOWN and fid in (SEARCH_BTN_HOME, BROWSE_BTN_HOME, SETTINGS_BTN, CLOSE_BTN):
                 self._focus_first_content_row()
                 return
-            i = self._row_from_nav_fid(fid)
-            if i >= 0:
-                # Check both: more rows in data AND next XML slot actually exists
-                next_xml_exists = False
-                new_row = i + 1
-                # Skip empty rows (they can't receive wraplist focus)
-                while (new_row < self._num_rows and
-                       new_row < len(self.rows_data) and
-                       not self.rows_data[new_row][1]):
-                    new_row += 1
-                next_wl_id = ROW_WRAPLIST_BASE + new_row * ROW_STEP
-                if new_row < self._num_rows:
-                    try:
-                        self.getControl(next_wl_id)
-                        next_xml_exists = True
-                    except Exception:
-                        pass
-                if next_xml_exists:
-                    self._populate_navigation_window(new_row)
-                    self.setFocusId(next_wl_id)
-                    self._last_focused_row = new_row
-                    self._schedule_hero(new_row)
-                else:
-                    # last real row. By default DON'T wrap back to the top — staying put
-                    # is what most users expect (opt-in via the setting, like the grid).
-                    try:
-                        if not config.get_setting('home_loop_rows'):
-                            return
-                    except Exception:
-                        return
-                    # loop back to first real row via background thread bounce
-                    cw_empty = not (self.rows_data and self.rows_data[0][1])
-                    new_row = 1 if (cw_empty and self._num_rows > 1) else 0
-                    self._populate_navigation_window(new_row)
-                    self._last_focused_row = new_row
-                    self._schedule_hero(new_row)
-                    wl_id = ROW_WRAPLIST_BASE + new_row * ROW_STEP
-                    def _down_loop_back(wl_id=wl_id):
-                        try:
-                            self.show()
-                            xbmc.sleep(300)
-                            self.setFocusId(CLOSE_BTN)
-                            xbmc.sleep(100)
-                            self.setFocusId(wl_id)
-                        except Exception:
-                            pass
-                    t = threading.Thread(target=_down_loop_back)
-                    t.daemon = True
-                    t.start()
+            row = self._row_from_nav_fid(fid)
+            if row < 0:
                 return
+            if aid == ACTION_UP:
+                if not self._focus_content_rows(range(row - 1, -1, -1)):
+                    self.setFocusId(CLOSE_BTN)
+            elif not self._focus_content_rows(range(row + 1, self._num_rows)):
+                if config.get_setting('home_loop_rows'):
+                    self._focus_first_content_row()
+            return
         # Mouse/touch: Kodi muove GIÀ nativamente la selezione della riga sotto
         # il puntatore/dito (l'overlay che glielo impediva è disattivato in
         # _disable_mouse_overlays). Qui aggiorniamo solo l'hero, con throttle:
@@ -4039,6 +3974,9 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             xbmc.log('[PrippiHome] onClick SEARCH_BTN_HOME (109) triggered', xbmc.LOGINFO)
             xbmcgui.Dialog().notification('PrippiStream', 'Aprendo ricerca...', xbmcgui.NOTIFICATION_INFO, 1500)
             _open_search(parent_window=self)
+            if self._alive and self._cw_refresh_pending:
+                self._cw_refresh_pending = False
+                self._refresh_cw_row()
             return
 
         # ── Browse button → open category browser ──
@@ -4825,6 +4763,7 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         # search results (last-clicked card) instead of the home rows. All CW
         # tracking above already ran identically; only the window restore differs.
         if source_window is not None and getattr(source_window, '_alive', True):
+            self._cw_refresh_pending = True
             self._restore_search_window(source_window)
             if _played_url and self._alive:
                 xbmc.sleep(1500)
@@ -11390,530 +11329,190 @@ class PrippiSearchWindow(xbmcgui.WindowXML):
     # ── Search engine ───────────────────────────────────────────────────────
 
     def _run_search_thread(self):
-        """Background search: SC first (shown immediately), then ALL other active channels in parallel.
+        """Show SC cards directly. A slow catalogue must never block the grid."""
+        import queue
+        import re
+        import time
+        from urllib.parse import quote
 
-        Flow:
-          1. Search StreamingCommunity → show results immediately (fast feedback).
-          2. Search all other channels with include_in_global_search=True in parallel (6 workers).
-          3. Merge SC + others, sort by title relevance (exact match first, SC preferred),
-             dedup by tmdb_id (first/highest-priority occurrence wins), reset panel,
-             re-populate with final sorted list.
+        query = self._query.strip()
+        started = time.monotonic()
+        providers = ('streamingcommunity', 'raiplay_exact', 'raiplay', 'mediasetplay', 'la7')
+        results = queue.Queue()
+        cancelled = self._cancelled
 
-        Fixed bugs vs previous version:
-          - get_channels(Item(mode='all')) — was Item() whose mode="" matched no channel → returned [].
-          - _do_channel receives a string (channel name), not a dict — was calling .get() on it.
-        """
-        import re as _re
+        def normalize(value):
+            clean = re.sub(r'\[/?[A-Za-z][^\]]*\]', '', str(value or ''))
+            return ' '.join(re.findall(r'[^\W_]+', clean.casefold()))
 
-        query = self._query
-        # Strip Kodi colour/format tags for title comparison
-        query_clean = _re.sub(r'\[/?[A-Za-z][^\]]*\]', '', query).strip().lower()
-        _final_hit, _final_items = _search_final_cache_get(query)
-        if _final_hit:
-            logger.info('[PrippiSearch] final cache hit: %d results' % len(_final_items))
-            with self._lock:
-                self._all_items = list(_final_items)
-                self._items = list(_final_items)
-            self._populate_grid(_final_items)
-            if _final_items:
-                self._update_hero(_final_items[0])
+        needle = normalize(query)
+
+        def fetch(source):
+            if source == 'streamingcommunity':
+                from channels import streamingcommunity as sc
+                data = sc.get_data(sc.host + '/it/search?q=' + quote(query, safe=''))
+                titles = data['props']['titles']
+                if isinstance(titles, dict):
+                    titles = titles.get('data', [])
+                items = []
+                for group in titles:
+                    for raw in group if isinstance(group, list) else [group]:
+                        if cancelled.is_set():
+                            return []
+                        if not isinstance(raw, dict) or not raw.get('id'):
+                            continue
+                        try:
+                            card = _build_item(raw, sc.host)
+                        except (TypeError, ValueError, AttributeError):
+                            continue
+                        if card:
+                            items.append(card)
+                            if len(items) >= 120:
+                                return items
+                return items
+            if source == 'raiplay_exact':
+                from channels import raiplay
+                return raiplay.exact_program(Item(channel='raiplay'), query)
+            module = __import__('channels.' + source, fromlist=[source])
+            return module.search(Item(channel=source, _app_relevant_search=source == 'raiplay'), query) or []
+
+        def worker(source):
+            cards = []
+            failed = False
+            channel = 'raiplay' if source == 'raiplay_exact' else source
             try:
-                self.getControl(SEARCH_LOADING).setVisible(False)
-                self.getControl(SEARCH_NORESULTS).setVisible(not _final_items)
-                self._update_count_label()
-            except Exception:
-                pass
-            self._search_done.set()
-            return
-        sc_items    = []
-        sc_tmdb_ids = set()
-        cache_stats = {'hit': 0, 'miss': 0}
-        cache_stats_lock = threading.Lock()
-
-        def _count_cache(hit):
-            with cache_stats_lock:
-                cache_stats['hit' if hit else 'miss'] += 1
-
-        # ── Step 1: StreamingCommunity (fastest, shown first) ──────────
-        try:
-            self._set_progress('[B][COLOR FFE50914]RICERCA IN CORSO[/COLOR][/B]…')
-            _hit, sc_items = _search_provider_cache_get('streamingcommunity', query)
-            _count_cache(_hit)
-            if not _hit:
-                from channels import streamingcommunity as _sc
-                from core.item import Item as _Item
-                sc_seed = _Item(channel='streamingcommunity', extra='search', text_color='FFFFFFFF')
-                sc_items = list(_sc.search(sc_seed, query) or [])
-                _search_provider_cache_put('streamingcommunity', query, sc_items)
-            # Filter out SC results without a valid thumbnail (blank cards) and the
-            # trailing "next page" pagination marker (SC search doesn't pop it).
-            sc_items = [it for it in sc_items if (it.thumbnail or '').strip()
-                        and (it.thumbnail or '').strip().lower() not in ('none', 'false', 'null', 'n/a')
-                        and not _is_pagination_item(it)]
-            for it in sc_items:
-                it._search_channel = 'sc'
-                it._search_type = _classify_search_item(it)
-                tmdb = (it.infoLabels or {}).get('tmdb_id') or (it.infoLabels or {}).get('tmdb')
-                if tmdb:
-                    sc_tmdb_ids.add(str(tmdb))
-            logger.info('[PrippiSearch] SC returned %d results' % len(sc_items))
-            logger.info('[PrippiSearch] SC items: %s' % [
-                (it.fulltitle or it.title, getattr(it, 'contentType', ''),
-                 (it.infoLabels or {}).get('tmdb_id') or (it.infoLabels or {}).get('tmdb'),
-                 getattr(it, '_search_type', '')) for it in sc_items])
-        except Exception as exc:
-            logger.error('[PrippiSearch] SC search error: %s' % str(exc))
-        if self._cancelled.is_set():
-            return
-
-        # Show SC results immediately in the grid (user sees something right away)
-        with self._lock:
-            self._all_items = list(sc_items)
-            self._items = list(sc_items)
-        self._populate_grid(sc_items)
-        if sc_items:
-            self._update_hero(sc_items[0])
-            self._set_progress('[B][COLOR FFE50914]RICERCA IN CORSO[/COLOR][/B]  —  %d risultati · cercando altri canali…' % len(sc_items))
-        else:
-            self._set_progress('[B][COLOR FFE50914]RICERCA IN CORSO[/COLOR][/B]  —  cercando altri canali…')
-
-        # ── Step 2: Other channels (parallel) ──────────────────────────
-        # Read channels directly from JSON flags — avoids the double check (JSON flag + Kodi
-        # settings) that previously caused get_channels() to always return [].
-        try:
-            from core import channeltools
-            import channelselector as _channelselector
-            _all_chs = _channelselector.filterchannels('all')
-            channels = []
-            for _ch in _all_chs:
-                if _ch.channel == 'streamingcommunity':
-                    continue  # already searched above
-                _cp = channeltools.get_channel_parameters(_ch.channel)
-                if _cp.get('active', False) and _cp.get('include_in_global_search', False):
-                    channels.append(_ch.channel)
-        except Exception as exc:
-            logger.error('[PrippiSearch] channels detection error: %s' % str(exc))
-            channels = []
-
-        logger.info('[PrippiSearch] global search: %d other channels' % len(channels))
-        total_ch = len(channels)
-        done_ch  = [0]
-        all_others = []
-
-        # Article-aware title match: used in both _do_channel and Step 4a.
-        # Rule: if the query starts with a leading article ("i", "il", "la", "the"...),
-        # also accept results that match after stripping the article from BOTH sides.
-        # This lets "Pirati della Silicon Valley" match "I pirati della silicon valley".
-        # If the query has NO leading article, be strict so "Un Amore per sempre"
-        # is NOT accepted when searching "Amore per sempre" (different film).
-        _ART_RE = _re.compile(
-            r'^(il |la |lo |i |le |gli |l |un |una |uno |the |a |an )'
-        )
-        _q_norm_raw   = _re.sub(r'[^a-z0-9 ]', '', query_clean).strip()
-        _q_has_art    = bool(_ART_RE.match(_q_norm_raw))
-        _q_stripped   = _ART_RE.sub('', _q_norm_raw, count=1).strip()
-
-        # Tolleranza sugli stopword INTERNI: i cataloghi titolano lo stesso film
-        # in modi diversi ("I pirati DELLA Silicon Valley" su CB01 vs "I pirati
-        # DI Silicon Valley" su hd4me). Quando la query porta l'articolo
-        # iniziale (= l'utente ha digitato il titolo per intero) confrontiamo
-        # anche le sequenze di parole significative, ignorando articoli e
-        # preposizioni (it+en). Minimo 2 parole: con una sola ("la la land" ->
-        # "land") il confronto accetterebbe troppo.
-        _SEARCH_STOPWORDS = {
-            'il', 'lo', 'la', 'i', 'gli', 'le', 'l', 'un', 'uno', 'una',
-            'di', 'del', 'dello', 'della', 'dei', 'degli', 'delle',
-            'a', 'ad', 'al', 'allo', 'alla', 'ai', 'agli', 'alle',
-            'da', 'dal', 'dallo', 'dalla', 'dai', 'dagli', 'dalle',
-            'in', 'nel', 'nello', 'nella', 'nei', 'negli', 'nelle',
-            'con', 'col', 'coi', 'su', 'sul', 'sullo', 'sulla', 'sui', 'sugli', 'sulle',
-            'per', 'tra', 'fra', 'e', 'ed', 'o', 'od',
-            'the', 'an', 'of', 'and', 'or', 'to', 'on', 'at',
-        }
-
-        def _sig_words(s):
-            return [w for w in s.split() if w not in _SEARCH_STOPWORDS]
-
-        _q_sig = _sig_words(_q_norm_raw)
-
-        def _title_match_query(r_norm):
-            """Return True if r_norm is a title-match for the current query."""
-            # Direct match (exact, or result is query + quality/year suffix)
-            if (r_norm == _q_norm_raw
-                    or r_norm.startswith(_q_norm_raw + ' ')
-                    or _q_norm_raw.startswith(r_norm + ' ')):
-                return True
-            # Article-aware match: only when query has a leading article
-            if _q_has_art:
-                r_stripped = _ART_RE.sub('', r_norm, count=1).strip()
-                if (r_stripped == _q_stripped
-                        or r_stripped.startswith(_q_stripped + ' ')
-                        or _q_stripped.startswith(r_stripped + ' ')):
-                    return True
-                # Stesse parole significative in sequenza (un lato può estendere
-                # l'altro, es. suffisso anno/qualità) -> stesso titolo.
-                if len(_q_sig) >= 2:
-                    r_sig = _sig_words(r_norm)
-                    k = min(len(_q_sig), len(r_sig))
-                    if k >= 2 and _q_sig[:k] == r_sig[:k]:
-                        return True
-            return False
-
-        # FIX: get_channels returns a list of strings (channel names), not dicts.
-        def _do_channel(ch_name):
-            if self._cancelled.is_set():
-                return []
-            try:
-                ch_module = __import__('channels.' + ch_name, fromlist=[ch_name])
-                if not hasattr(ch_module, 'search'):
-                    return []
-                _hit, results = _search_provider_cache_get(ch_name, query)
-                _count_cache(_hit)
-                if not _hit:
-                    from core.item import Item as _Item
-                    results = ch_module.search(_Item(channel=ch_name), query) or []
-                    _search_provider_cache_put(ch_name, query, results)
-                filtered = []
-                for r in results:
-                    if _is_pagination_item(r):
-                        continue   # drop "next page" markers (no playable content)
-                    tmdb = (r.infoLabels or {}).get('tmdb_id') or (r.infoLabels or {}).get('tmdb')
-                    if tmdb and str(tmdb) in sc_tmdb_ids:
-                        continue   # SC has this exact title — SC version wins
-                    # Title relevance filter: reject results that don't closely match
-                    # the query. "Un Amore per sempre" must not appear when searching
-                    # "Amore per sempre" — it's a different film.
-                    # Use the raw title (no article stripping) for accurate comparison.
-                    _r_raw = _re.sub(r'\[/?[A-Za-z][^\]]*\]', '',
-                                     (r.fulltitle or r.title or '')).strip().lower()
-                    _r_norm = _re.sub(r'[^a-z0-9 ]', '', _r_raw)
-                    _r_norm = _re.sub(r'\s+', ' ', _r_norm).strip()
-                    _ok = _title_match_query(_r_norm)
-                    if (not _ok and _q_norm_raw
-                            and ch_name in ('raiplay', 'mediasetplay', 'la7')):
-                        # Official catalogues often prepend the programme/author
-                        # name ("Fabrizio De André - Principe libero",
-                        # "R.I.S. - Delitti Imperfetti"). Accept the searched
-                        # title as a complete phrase anywhere in the card title.
-                        _ok = bool(_re.search(
-                            r'(?:^|\s)' + _re.escape(_q_norm_raw) + r'(?:\s|$)',
-                            _r_norm))
-                    if not _ok and _q_norm_raw and _channel_is_anime(ch_name):
-                        # Anime channels use romaji titles where the searched name is a
-                        # trailing/middle word (AnimeUnity lists Frieren as "Sousou no
-                        # Frieren"), which the strict PREFIX match drops.  For anime,
-                        # also accept the query as a whole word/phrase anywhere in it.
-                        _ok = bool(_re.search(r'(?:^|\s)' + _re.escape(_q_norm_raw) + r'(?:\s|$)', _r_norm))
-                        if _ok:
-                            logger.debug('[PrippiSearch] %s: anime word-match kept "%s" for "%s"' % (
-                                ch_name, _r_norm[:50], _q_norm_raw))
-                    if _q_norm_raw and not _ok:
-                        logger.debug('[PrippiSearch] %s: skip "%s" (no match for "%s")' % (
-                            ch_name, _r_norm[:40], _q_norm_raw))
+                cache_key = 'fast_v2_' + source
+                hit, cached = _search_provider_cache_get(cache_key, query)
+                if hit and cached:
+                    cards = cached
+                    return
+                for card in fetch(source):
+                    if cancelled.is_set():
+                        return
+                    if not card or _is_pagination_item(card):
                         continue
-                    r._search_channel = ch_name
-                    r._search_type = _classify_search_item(r)
-                    filtered.append(r)
-                logger.debug('[PrippiSearch] %s: %d results' % (ch_name, len(filtered)))
-                return filtered
+                    title = normalize(card.fulltitle or card.title)
+                    if not title:
+                        continue
+                    if channel != 'streamingcommunity' and needle and (
+                            ' ' + needle + ' ' not in ' ' + title + ' '
+                            and not title.startswith(needle)):
+                        continue
+                    card.channel = channel
+                    card._search_channel = 'sc' if channel == 'streamingcommunity' else channel
+                    card._search_type = 'serie' if card.action == 'episodios' else _classify_search_item(card)
+                    if not card.thumbnail:
+                        card.thumbnail = card.fanart or ''
+                    cards.append(card)
+                if cards:
+                    _search_provider_cache_put(cache_key, query, cards)
             except Exception as exc:
-                logger.debug('[PrippiSearch] channel %s error: %s' % (ch_name, str(exc)))
-                return []
+                failed = True
+                logger.error('[PrippiSearch] %s: %s' % (source, type(exc).__name__))
+            finally:
+                results.put((source, cards, failed))
 
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        with ThreadPoolExecutor(
-                max_workers=deviceprofile.worker_count('search', 6)) as pool:
-            future_map = {pool.submit(_do_channel, ch): ch for ch in channels}
-            for fut in as_completed(future_map):
-                if self._cancelled.is_set():
-                    break
-                batch = fut.result() or []
-                all_others.extend(batch)
-                done_ch[0] += 1
-                if total_ch > 0:
-                    self._set_progress('[B][COLOR FFE50914]RICERCA IN CORSO[/COLOR][/B]  —  %d / %d canali...' % (done_ch[0], total_ch))
+        def merge():
+            merged, ids, years = [], set(), {}
+            for source in providers:
+                for card in batches.get(source, []):
+                    info = card.infoLabels or {}
+                    key = (card._search_type, normalize(card.fulltitle or card.title))
+                    year = str(info.get('year') or card.year or '')
+                    tmdb = str(info.get('tmdb_id') or info.get('tmdb') or '')
+                    if tmdb and (key[0], tmdb) in ids:
+                        continue
+                    prior = years.get(key, [])
+                    if any(not (tmdb and other_id and tmdb != other_id)
+                           and (not year or not y or year == y) for y, other_id in prior):
+                        continue
+                    if tmdb:
+                        ids.add((key[0], tmdb))
+                    years.setdefault(key, []).append((year, tmdb))
+                    merged.append(card)
+            merged.sort(key=lambda c: normalize(c.fulltitle or c.title) != needle)
+            return merged
 
-        if self._cancelled.is_set():
-            return
-
-        try:
-            from platformcode import perf
-            perf.note('search.provider_cache', 'hit=%d miss=%d query=%s' % (
-                cache_stats['hit'], cache_stats['miss'], query_clean[:40]))
-        except Exception:
-            pass
-
-        # ── Step 3: Sort by relevance + dedup by tmdb_id OR normalized title ──
-        combined = list(sc_items) + all_others
-
-        # Anime enrichment + AnimeUnity preference:
-        #  1. AnimeUnity/AnimeSaturn ship a native title/plot but no tmdb_id/year/
-        #     rating. TMDB matches their (romaji) titles well — "Sousou no Frieren"
-        #     → 209867 — so enrich the anime results that still lack a tmdb_id: this
-        #     fills in year/rating/poster (also replaces AnimeUnity's occasional black
-        #     poster) AND gives them a tmdb_id to match against AnimeWorld's.
-        #  2. Prefer AnimeUnity: once matched, drop the SAME show coming from other
-        #     anime channels — keep only AnimeUnity's version (it has the episode list
-        #     and plays as a series, unlike AnimeWorld's film-like entries).
-        def _it_tmdb(it):
-            return str((it.infoLabels or {}).get('tmdb_id') or (it.infoLabels or {}).get('tmdb')
-                       or getattr(it, '_pref_tmdb', '') or '')
-
-        _anime_no_tmdb = [it for it in combined
-                          if getattr(it, '_search_type', '') == 'anime' and not _it_tmdb(it)]
-        if _anime_no_tmdb and not self._cancelled.is_set():
-            # Snapshot AnimeUnity's NATIVE poster/plot/title (distinct per season/
-            # spin-off) and restore them after enrichment: TMDB has a SINGLE Frieren
-            # entry, so letting it overwrite would flatten every part to the same
-            # poster + plot. We only want the ADDED metadata (tmdb_id/year/rating) —
-            # tmdb_id lets us prefer AnimeUnity over AnimeWorld; year/rating fills the
-            # missing details — while each part keeps its own image and synopsis.
-            _native = [(it, it.thumbnail, it.fanart,
-                        (it.infoLabels or {}).get('plot', ''),
-                        (it.infoLabels or {}).get('title', '')) for it in _anime_no_tmdb]
-            try:
-                _tmdb_enrich_validated(_anime_no_tmdb)
-            except Exception as _exc:
-                logger.error('[PrippiSearch] anime enrich failed: %s' % str(_exc))
-            for _it, _th, _fa, _pl, _ti in _native:
-                # Move the matched tmdb_id to a SIDE attribute: it's used ONLY to
-                # prefer AnimeUnity over other sources, NOT stored in infoLabels —
-                # where the detail view would pull TMDB's single shared info + episode
-                # list and make every part identical. Keep the ADDED year/rating and
-                # the native art/plot so each season/spin-off stays distinct.
-                _tid = str((_it.infoLabels or {}).get('tmdb_id') or (_it.infoLabels or {}).get('tmdb') or '')
-                if _tid:
-                    _it._pref_tmdb = _tid
-                    _it.infoLabels.pop('tmdb_id', None)
-                    _it.infoLabels.pop('tmdb', None)
-                    _it.infoLabels.pop('imdb_id', None)
-                if _th:
-                    _it.thumbnail = _th
-                if _fa:
-                    _it.fanart = _fa
-                if _pl:
-                    _it.infoLabels['plot'] = _pl
-                if _ti:
-                    _it.infoLabels['title'] = _ti
-
-        _au_tmdb = {_it_tmdb(it) for it in combined
-                    if getattr(it, '_search_channel', '') == 'animeunity' and _it_tmdb(it)}
-        if _au_tmdb:
-            _before = len(combined)
-            combined = [it for it in combined
-                        if getattr(it, '_search_channel', '') == 'animeunity'
-                        or getattr(it, '_search_type', '') != 'anime'
-                        or _it_tmdb(it) not in _au_tmdb]
-            if len(combined) != _before:
-                logger.info('[PrippiSearch] AnimeUnity preferred: dropped %d duplicate anime result(s)'
-                            % (_before - len(combined)))
-
-        def _relevance_key(it):
-            raw   = (it.fulltitle or it.title or '').lower()
-            clean = _re.sub(r'\[/?[A-Za-z][^\]]*\]', '', raw).strip()
-            is_sc    = (getattr(it, '_search_channel', '') == 'sc')
-            is_cb01  = (getattr(it, '_search_channel', '') == 'cineblog01')
-            exact    = (clean == query_clean)
-            if not exact and len(_q_sig) >= 2:
-                # Stesse parole significative = stesso titolo frasato diverso
-                # ("I pirati DI Silicon Valley" per query "... DELLA ..."):
-                # deve ordinarsi come exact, non affondare in fondo alla lista.
-                _c = _re.sub(r'\s+', ' ', _re.sub(r'[^a-z0-9 ]', '', clean)).strip()
-                exact = (_sig_words(_c) == _q_sig)
-            starts   = clean.startswith(query_clean)
-            contains = (query_clean in clean)
-            # Tuple: (priority_bucket 0-10, title for stable secondary sort)
-            # Order: SC > CB01 > everything else
-            if exact    and is_sc:   return (0,  clean)
-            if exact    and is_cb01: return (1,  clean)
-            if exact:                return (2,  clean)
-            if starts   and is_sc:   return (3,  clean)
-            if starts   and is_cb01: return (4,  clean)
-            if starts:               return (5,  clean)
-            if contains and is_sc:   return (6,  clean)
-            if contains and is_cb01: return (7,  clean)
-            if contains:             return (8,  clean)
-            if is_sc:                return (9,  clean)
-            if is_cb01:              return (10, clean)
-            return                          (11, clean)
-
-        combined.sort(key=_relevance_key)
-
-        def _norm_title(it):
-            """Normalized title for dedup fallback when tmdb_id is absent."""
-            raw = (it.fulltitle or it.title or '')
-            t = _re.sub(r'\[/?[A-Za-z][^\]]*\]', '', raw).strip().lower()
-            t = _re.sub(r'[^a-z0-9 ]', '', t)
-            t = _re.sub(r'\s+', ' ', t).strip()
-            _source = (getattr(it, '_search_channel', '')
-                       or getattr(it, 'channel', '') or '').lower()
-            if (_source in ('raiplay', 'mediasetplay', 'la7') and _q_norm_raw
-                    and _re.search(r'(?:^|\s)' + _re.escape(_q_norm_raw)
-                                   + r'(?:\s|$)', t)):
-                return ' '.join(_q_sig) or _q_norm_raw
-            # Chiave senza stopword: le varianti di titolo dello STESSO film
-            # devono collidere ("I pirati della Silicon Valley" CB01 / "I pirati
-            # di Silicon Valley" hd4me) così la priorità per fonte sceglie il
-            # vincitore invece di mostrare due tile.
-            sig = ' '.join(_sig_words(t))
-            if sig:
-                return sig
-            # Titolo fatto di soli stopword: tieni la vecchia chiave
-            # (solo articolo iniziale via).
-            return _re.sub(r'^(il |la |lo |i |le |gli |un |una |uno |the |a |an )', '', t)
-
-        def _valid_thumb(it):
-            """Return True only if thumbnail is a usable URL or local path."""
-            t = (it.thumbnail or '').strip()
-            return bool(t) and t.lower() not in ('none', 'false', 'null', 'n/a')
-
-        # Catena di priorità per fonte (numero più basso = preferito) quando lo
-        # STESSO film arriva da più canali: SC sempre primo, poi hd4me (parte in
-        # streaming via Mega), poi CB01 (murato da Cloudflare → ultima spiaggia),
-        # poi qualsiasi altra fonte. Ordina solo il "vincitore" per titolo, non
-        # l'ordine tra titoli diversi.
-        _SRC_PRIO = {'sc': 0, 'streamingcommunity': 0, 'hd4me': 1, 'cineblog01': 2}
-
-        def _src_prio(it):
-            ch = (getattr(it, '_search_channel', '') or getattr(it, 'channel', '') or '').lower()
-            return _SRC_PRIO.get(ch, 5)
-
-        # Dedup by tmdb_id and by normalized title. Priority Anime: when the same
-        # title appears from both an anime source and a non-anime one, the anime
-        # version wins (keeps the anime source so playback uses the anime channel).
-        # The kept item takes the original (highest-relevance) slot, so cross-title
-        # ordering is preserved — only the per-title winner changes.
-        seen_tmdb  = {}   # tmdb  → index in deduped
-        seen_title = {}   # title → index in deduped
-        deduped    = []
-        for it in combined:
-            # Skip items with no valid thumbnail — they render as blank cards
-            if not _valid_thumb(it):
-                continue
-            nt   = _norm_title(it)
-            tmdb = (it.infoLabels or {}).get('tmdb_id') or (it.infoLabels or {}).get('tmdb')
-            tkey = str(tmdb) if tmdb else None
-            # Locate an already-kept duplicate (by tmdb first, then by title)
-            dup_idx = None
-            matched_by_tmdb = False
-            if tkey is not None and tkey in seen_tmdb:
-                _prev = deduped[seen_tmdb[tkey]]
-                # Same TMDB id from the SAME channel but a DIFFERENT title = distinct
-                # parts of one show (e.g. AnimeWorld "Frieren … End" / "… End 2" /
-                # "… Mini Anime" all resolve to the same TMDB series once the sequel
-                # suffix is stripped for the match) → keep them ALL so every season/
-                # spin-off stays reachable. Only collapse a genuine duplicate: the
-                # same part, or the same show coming from another source.
-                if (nt and getattr(it, '_search_channel', '') == getattr(_prev, '_search_channel', '')
-                        and nt != _norm_title(_prev)):
-                    dup_idx = None
-                else:
-                    dup_idx = seen_tmdb[tkey]
-                    matched_by_tmdb = True
-            elif nt and nt in seen_title:
-                cand = seen_title[nt]
-                cand_tmdb = (deduped[cand].infoLabels or {}).get('tmdb_id') or (deduped[cand].infoLabels or {}).get('tmdb')
-                # Same normalized title but BOTH carry a tmdb_id and they DIFFER →
-                # two different shows that merely share a name (e.g. "Glitch" tmdb
-                # 63201 vs 136699) → NOT a duplicate, keep both.  Title dedup only
-                # applies when at least one side lacks a tmdb (the fallback case).
-                if tkey is not None and cand_tmdb and str(cand_tmdb) != tkey:
-                    dup_idx = None
-                else:
-                    dup_idx = cand
-            if dup_idx is not None:
-                # Duplicate: Priority Anime — replace the kept item with an anime one
-                # ONLY when it's genuinely the same title (matched by tmdb, or neither
-                # side has a tmdb_id = pure anime-vs-anime title match).  Never let a
-                # no-tmdb anime hijack a tmdb-identified non-anime title via a title
-                # collision (e.g. an anime "Glitch" replacing the SC series "Glitch",
-                # tmdb 136699 — which made the real result vanish and fail to play).
-                prev = deduped[dup_idx]
-                prev_tmdb = (prev.infoLabels or {}).get('tmdb_id') or (prev.infoLabels or {}).get('tmdb')
-                if (getattr(it, '_search_type', '') == 'anime'
-                        and getattr(prev, '_search_type', '') != 'anime'
-                        and (matched_by_tmdb or not prev_tmdb)):
-                    deduped[dup_idx] = it
-                # Scala di priorità per fonte (SC > hd4me > CB01 > altri): a parità
-                # di titolo tieni la fonte preferita. Non scavalca mai un vincitore
-                # anime (che resta gestito dalla regola sopra).
-                elif (getattr(prev, '_search_type', '') != 'anime'
-                        and _src_prio(it) < _src_prio(prev)):
-                    deduped[dup_idx] = it
-                continue
-            if tkey is None and not nt:
-                continue   # no tmdb and no usable title → skip
-            idx = len(deduped)
-            if tkey is not None:
-                seen_tmdb[tkey] = idx
-            if nt:
-                seen_title[nt] = idx
-            deduped.append(it)
-
-        logger.info('[PrippiSearch] deduped %d -> %s' % (len(deduped), [
-            ((it.fulltitle or it.title), getattr(it, '_search_channel', '?'),
-             (it.infoLabels or {}).get('tmdb_id') or (it.infoLabels or {}).get('tmdb'),
-             getattr(it, '_search_type', '')) for it in deduped]))
-
-        _search_final_cache_put(query, deduped)
-
-        # Non-SC items are played via the channel flow (see _launch_item), which
-        # sets up inputstream.adaptive/DRM correctly — so there is no background
-        # link pre-testing here anymore (it played raw URLs that wouldn't start).
-
-        # ── Step 4a-bis: special One Piece handling ──
-        # When the user searches "One Piece", replace the dozens of scattered
-        # anime/CB01 results with the unified provider items (2 main series +
-        # films + Live Action + OVA/special/spin-off), at the very top.
-        if 'one piece' in _re.sub(r'[^a-z0-9 ]', '', query_clean):
-            _op_groups = _onepiece_groups(deduped, sc_items=sc_items)
-            if _op_groups:
-                # Dedicated One Piece carousel layout (rows), no filter chips.
-                with self._lock:
-                    self._all_items = [it for _t, its in _op_groups for it in its]
-                    self._items = list(self._all_items)
-                self._show_op_rows(_op_groups)
-                try:
-                    self.getControl(SEARCH_LOADING).setVisible(False)
-                    self.getControl(SEARCH_NORESULTS).setVisible(False)
-                except Exception:
-                    pass
-                self._search_done.set()
+        def display(cards):
+            if cancelled.is_set():
                 return
-            # provider not ready → fall back to the normal flat grid
-            deduped = _onepiece_curate(deduped, want_extras=True,
-                                       at_front=True, force=True)
-
-        # ── Step 4b: store full set, apply the active filter, re-populate ──
-        with self._lock:
-            self._all_items = deduped
-        # Honour whatever filter chip the user may have selected while loading.
-        ftype = self._active_filter
-        shown = deduped if ftype == 'all' else [
-            it for it in deduped if getattr(it, '_search_type', 'film') == ftype]
-        with self._lock:
-            self._items = shown
-        try:
-            self.getControl(SEARCH_WL_SC).reset()
-        except Exception:
-            pass
-        self._populate_grid(shown)
-        if shown:
-            self._update_hero(shown[0])
-
-        # ── Step 5: Finalize ───────────────────────────────────────────
-        total = len(deduped)
-        try:
-            self.getControl(SEARCH_LOADING).setVisible(False)
-            if total == 0:
-                self.getControl(SEARCH_NORESULTS).setVisible(True)
-                self._set_progress('Nessun risultato trovato per questa ricerca.')
+            grid = self.getControl(SEARCH_WL_SC)
+            old = self._items
+            pos = int(grid.getSelectedPosition() or 0) if old else 0
+            selected = old[pos] if 0 <= pos < len(old) else None
+            shown = [c for c in cards if self._active_filter in ('all', c._search_type)]
+            with self._lock:
+                self._all_items = cards
+                self._items = shown
+            if len(old) == len(shown) and all(a is b for a, b in zip(old, shown)):
+                return
+            if old and len(shown) >= len(old) and all(a is b for a, b in zip(old, shown)):
+                self._populate_grid(shown[len(old):])
             else:
-                self.getControl(SEARCH_NORESULTS).setVisible(not shown)
-                self._update_count_label()
-        except Exception:
-            pass
-        self._search_done.set()
+                grid.reset()
+                self._populate_grid(shown)
+                pos = next((i for i, card in enumerate(shown) if card is selected), 0)
+                if shown:
+                    grid.selectItem(pos)
+            self._last_pos = pos
+            self._update_hero(shown[pos] if shown else None)
+            self.getControl(SEARCH_LOADING).setVisible(False)
+            self.getControl(SEARCH_NORESULTS).setVisible(not shown)
+            self._update_count_label()
+
+        batches = {}
+        errors = set()
+        delayed = False
+        try:
+            self._set_progress('Ricerca in corso…')
+            logger.info('[PrippiSearch] avvio ricerca: SC e tre cataloghi ufficiali')
+            for source in providers:
+                threading.Thread(target=worker, args=(source,), daemon=True).start()
+            while len(batches) < len(providers) and not cancelled.is_set():
+                # SC may still be fetching after the optional catalogues' budget.
+                # Never discard its first response just because that budget elapsed.
+                elapsed = time.monotonic() - started
+                if elapsed >= 15 and not delayed:
+                    delayed = True
+                    logger.info('[PrippiSearch] risposta lenta: %s' %
+                                ','.join(source for source in providers if source not in batches))
+                    if not self._all_items:
+                        self._set_progress('I cataloghi stanno rispondendo lentamente…')
+                # Keep the query open while SC is pending. Already-visible cards
+                # stay usable; Back still cancels the search immediately.
+                budget = 90 if 'streamingcommunity' not in batches or not any(batches.values()) else 15
+                remaining = budget - elapsed
+                if remaining <= 0:
+                    break
+                try:
+                    source, cards, failed = results.get(timeout=min(remaining, 0.2))
+                except queue.Empty:
+                    continue
+                batches[source] = cards
+                if failed:
+                    errors.add(source)
+                logger.info('[PrippiSearch] %s: %d risultati in %.2fs' %
+                            (source, len(cards), time.monotonic() - started))
+                if cards:
+                    display(merge())
+        except Exception as exc:
+            logger.error('[PrippiSearch] grid: %s' % str(exc)[:150])
+        finally:
+            self._search_done.set()
+            if not cancelled.is_set():
+                self.getControl(SEARCH_LOADING).setVisible(False)
+                self.getControl(SEARCH_NORESULTS).setVisible(not self._items)
+                if self._all_items:
+                    self._update_count_label()
+                else:
+                    pending = [source for source in providers if source not in batches]
+                    if pending or errors:
+                        logger.info('[PrippiSearch] ricerca incompleta: in attesa=%s, errori=%s' %
+                                    (','.join(pending), ','.join(sorted(errors))))
+                        self.getControl(SEARCH_NORESULTS).setVisible(False)
+                        self._set_progress('Alcuni cataloghi non hanno risposto. Riprova.')
+                    else:
+                        self._set_progress('Nessun risultato trovato per questa ricerca.')
 
     def _prefetch_links(self, item_id, sources, event):
         """Background: find first playable HD stream URL across ALL channel sources.
