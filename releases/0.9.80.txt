@@ -1,0 +1,3 @@
+Migliorato il player dei trailer.
+Il pulsante per leggere tutta la trama compare quando il testo è tagliato.
+Audio e sottotitoli scelti manualmente si mantengono tra episodi della stessa serie, anche offline.

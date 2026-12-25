@@ -1913,7 +1913,8 @@ open class PlayerActivity : ComponentActivity() {
                             )
                         }
                     }
-                    val match = MediaTrackPreferencePolicy.bestMatch(descriptor, candidates)
+                    val match = MediaTrackPreferencePolicy.bestMatch(
+                        descriptor, candidates, matchSubtitleKind = trackType == C.TRACK_TYPE_TEXT)
                     if (match != null) {
                         val group = groups[match.groupIndex]
                         builder.setTrackTypeDisabled(trackType, false)
@@ -1934,7 +1935,9 @@ open class PlayerActivity : ComponentActivity() {
 
         apply(C.TRACK_TYPE_AUDIO, qualityTrackOverrides?.audio ?: preferences?.audio)
         val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        val forced = if (subtitlesChangedByUser) null else MediaTrackPreferencePolicy.italianForced(
+        val savedSubtitles = qualityTrackOverrides?.subtitles ?: preferences?.subtitles
+        val forced = if (!MediaTrackPreferencePolicy.useItalianForcedDefault(savedSubtitles, subtitlesChangedByUser))
+            null else MediaTrackPreferencePolicy.italianForced(
             textGroups.flatMapIndexed { groupIndex, group -> (0 until group.length).map { index ->
                 val format = group.getTrackFormat(index)
                 TrackCandidate(groupIndex, index, TrackDescriptor(format.language.orEmpty(),
@@ -1944,7 +1947,7 @@ open class PlayerActivity : ComponentActivity() {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             builder.setOverrideForType(TrackSelectionOverride(textGroups[forced.groupIndex].mediaTrackGroup,
                 listOf(forced.trackIndex)))
-        } else apply(C.TRACK_TYPE_TEXT, qualityTrackOverrides?.subtitles ?: preferences?.subtitles)
+        } else apply(C.TRACK_TYPE_TEXT, savedSubtitles)
         val updated = builder.build()
         if (updated != original) {
             current.trackSelectionParameters = updated

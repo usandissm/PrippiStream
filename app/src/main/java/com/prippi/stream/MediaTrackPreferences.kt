@@ -32,13 +32,19 @@ internal data class TrackCandidate(
 
 /** Stable media identity and conservative matching shared by the player and JVM tests. */
 internal object MediaTrackPreferencePolicy {
+    private val forcedLabel = Regex("\\b(?:forced|forzat[ioae])\\b")
+
+    private fun isForced(track: TrackDescriptor): Boolean =
+        track.selectionFlags and 2 != 0 || forcedLabel.containsMatchIn(normalizeText(track.label))
+
+    fun useItalianForcedDefault(saved: StoredTrackPreference?, changedByUser: Boolean): Boolean =
+        saved == null && !changedByUser
+
     fun italianForced(candidates: List<TrackCandidate>): TrackCandidate? = candidates.firstOrNull { candidate ->
         val label = candidate.descriptor.label.lowercase(Locale.ROOT)
         val italian = normalizeLanguage(candidate.descriptor.language) == "it" ||
             Regex("\\b(?:italian[oa]?|ita|it)\\b").containsMatchIn(label)
-        val forced = candidate.descriptor.selectionFlags and 2 != 0 ||
-            Regex("\\b(?:forced|forzat[ioae])\\b").containsMatchIn(label)
-        candidate.supported && italian && forced
+        candidate.supported && italian && isForced(candidate.descriptor)
     }
 
     fun keyFor(item: ContentItem): String? {
@@ -54,6 +60,7 @@ internal object MediaTrackPreferencePolicy {
     fun bestMatch(
         preferred: TrackDescriptor,
         candidates: List<TrackCandidate>,
+        matchSubtitleKind: Boolean = false,
     ): TrackCandidate? {
         val wantedLanguage = normalizeLanguage(preferred.language)
         val wantedLabel = normalizeText(preferred.label)
@@ -61,6 +68,7 @@ internal object MediaTrackPreferencePolicy {
 
         return candidates.asSequence()
             .filter(TrackCandidate::supported)
+            .filter { !matchSubtitleKind || isForced(it.descriptor) == isForced(preferred) }
             .mapNotNull { candidate ->
                 val language = normalizeLanguage(candidate.descriptor.language)
                 val label = normalizeText(candidate.descriptor.label)

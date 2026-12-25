@@ -5158,6 +5158,7 @@ private fun DetailPage(
     val hasEpisodePicker = item.isSeries || episodes.isNotEmpty()
     var plotExpanded by rememberSaveable(item.stableKey) { mutableStateOf(false) }
     val displayPlot = overview.ifBlank { item.plot }
+    var plotOverflows by remember(item.stableKey, displayPlot) { mutableStateOf(false) }
     val importedYoutube = item.channel == "youtube_download"
     val primaryActionFocus = remember { FocusRequester() }
     LaunchedEffect(isTelevision, item.stableKey, hasEpisodePicker) {
@@ -5274,8 +5275,9 @@ private fun DetailPage(
                             style = MaterialTheme.typography.bodyLarge,
                             maxLines = if (plotExpanded) Int.MAX_VALUE else 5,
                             overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!plotExpanded) plotOverflows = it.hasVisualOverflow },
                         )
-                        if (displayPlot.length > 220) {
+                        if (plotExpanded || plotOverflows) {
                             TextButton(onClick = { plotExpanded = !plotExpanded }) {
                                 Text(if (plotExpanded) "Mostra meno" else "Leggi tutta la trama")
                             }

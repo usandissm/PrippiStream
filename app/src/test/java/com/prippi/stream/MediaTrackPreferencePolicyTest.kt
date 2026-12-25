@@ -8,6 +8,30 @@ import org.junit.Test
 
 class MediaTrackPreferencePolicyTest {
     @Test
+    fun `manual subtitles override the forced default between episodes`() {
+        assertTrue(MediaTrackPreferencePolicy.useItalianForcedDefault(null, false))
+        for (mode in TrackPreferenceMode.entries) {
+            assertTrue(!MediaTrackPreferencePolicy.useItalianForcedDefault(StoredTrackPreference(mode), false))
+        }
+    }
+
+    @Test
+    fun `normal subtitles never fall back to forced subtitles of the same language`() {
+        val preferred = TrackDescriptor(language = "it", label = "Italiano")
+        val forced = candidate(0, "ita", "Italiano Forzato", 0)
+        assertNull(MediaTrackPreferencePolicy.bestMatch(preferred, listOf(forced), matchSubtitleKind = true))
+    }
+
+    @Test
+    fun `downloaded episode uses the same track preferences as online episode`() {
+        val online = episode(1, 1)
+        val offline = ContentItem.fromJson(episode(2, 1).toJson().apply {
+            put("_app_offline_download_key", "test-download")
+        })
+        assertEquals(MediaTrackPreferencePolicy.keyFor(online), MediaTrackPreferencePolicy.keyFor(offline))
+    }
+
+    @Test
     fun `all episodes and seasons of one series share one preference key`() {
         val first = episode(1, 8)
         val nextSeason = episode(2, 1)

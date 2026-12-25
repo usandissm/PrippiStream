@@ -8,6 +8,14 @@ import org.junit.Test
 
 class TrailerWebContentTest {
     @Test
+    fun webviewIdentifiesTheAppAndReportsScriptFailure() {
+        val html = trailerPlayerHtml("[\"abcdefghijk\"]", showNativeControls = true)
+        assertEquals("https://com.prippi.stream", TRAILER_PLAYER_ORIGIN)
+        assertTrue(html.contains("strict-origin-when-cross-origin"))
+        assertTrue(html.contains("api.onerror"))
+    }
+
+    @Test
     fun extractsSupportedYoutubeUrls() {
         assertEquals("abcdefghijk", trailerYoutubeId("https://www.youtube.com/watch?v=abcdefghijk"))
         assertEquals("abcdefghijk", trailerYoutubeId("https://youtu.be/abcdefghijk?t=4"))

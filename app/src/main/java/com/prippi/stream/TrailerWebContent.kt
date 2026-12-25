@@ -1,6 +1,6 @@
 package com.prippi.stream
 
-internal const val TRAILER_PLAYER_ORIGIN = "https://prippistream.app"
+internal const val TRAILER_PLAYER_ORIGIN = "https://com.prippi.stream"
 
 internal fun trailerYoutubeId(url: String): String? {
     val patterns = listOf(
@@ -20,6 +20,7 @@ internal fun trailerPlayerHtml(
     <html>
     <head>
       <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+      <meta name="referrer" content="strict-origin-when-cross-origin">
       <style>
         html,body,#player { width:100%; height:100%; margin:0; background:#000; overflow:hidden; }
         #status { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
@@ -34,6 +35,7 @@ internal fun trailerPlayerHtml(
         let index = 0;
         let player;
         let playerCreated = false;
+        let playerReady = false;
         let didAutoplay = false;
         window.__prippiTrailerPlaying = false;
         const status = document.getElementById('status');
@@ -41,8 +43,14 @@ internal fun trailerPlayerHtml(
           window.__prippiTrailerApiRequested = true;
           const api = document.createElement('script');
           api.src = 'https://www.youtube.com/iframe_api';
+          api.onerror = () => {
+            status.textContent = 'Impossibile caricare il player del trailer.';
+          };
           document.head.appendChild(api);
         }
+        setTimeout(() => {
+          if (!playerReady) status.textContent = 'Il player del trailer non ha risposto.';
+        }, 12000);
 
         function onYouTubeIframeAPIReady() {
           if (playerCreated) return;
@@ -60,6 +68,7 @@ internal fun trailerPlayerHtml(
             },
             events: {
               onReady: event => {
+                playerReady = true;
                 status.style.display = 'none';
                 if (${if (muted) "true" else "false"}) event.target.mute();
                 if (!didAutoplay) {

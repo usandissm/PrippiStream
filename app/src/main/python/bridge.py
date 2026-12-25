@@ -2016,10 +2016,10 @@ def trailer_urls(item_dict):
     tmdb_id = str(info.get('tmdb_id') or getattr(item, 'tmdb_id', '') or '')
     media = str(info.get('mediatype') or getattr(item, 'contentType', '') or '').lower()
     ctype = 'tv' if media in ('tv', 'tvshow', 'serie', 'season', 'episode') else 'movie'
-    cache_key = tmdb_id or (u'%s:%s' % (title.lower(), year))
+    cache_key = 'app-trailer:%s:%s' % (ctype, tmdb_id or (title.casefold() + ':' + year))
     cached = prippihome._trailer_cache.get(cache_key)
-    if cached is False:
-        return []
+    if isinstance(cached, (list, tuple)) and cached:
+        return ['https://www.youtube.com/watch?v=' + video_id for video_id in cached]
     video_ids = []
 
     def _add(value):
@@ -2030,15 +2030,21 @@ def trailer_urls(item_dict):
         if re.match(r'^[A-Za-z0-9_-]{6,}$', video_id) and video_id not in video_ids:
             video_ids.append(video_id)
 
-    if cached:
-        _add(cached)
-    if not video_ids:
-        _add(prippihome._youtube_search_trailer(
-            title, year, prippihome._trailer_kind(item)) or '')
+    _add(info.get('trailer'))
     if tmdb_id:
-        for candidate in prippihome._tmdb_get_trailer_candidates(tmdb_id, ctype):
-            _add(candidate)
-    prippihome._trailer_cache[cache_key] = video_ids[0] if video_ids else False
+        try:
+            for candidate in prippihome._tmdb_get_trailer_candidates(tmdb_id, ctype):
+                _add(candidate)
+        except Exception:
+            pass
+    if len(video_ids) < 2 and title:
+        try:
+            _add(prippihome._youtube_search_trailer(title, year, prippihome._trailer_kind(item)))
+        except Exception:
+            pass
+    # DNS timeouts are transient; never cache an unsuccessful search.
+    if video_ids:
+        prippihome._cache_put(prippihome._trailer_cache, cache_key, tuple(video_ids))
     return ['https://www.youtube.com/watch?v=' + video_id for video_id in video_ids]
 
 
