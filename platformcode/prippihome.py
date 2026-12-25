@@ -9207,7 +9207,7 @@ class DetailWindow(xbmcgui.WindowXMLDialog):
             except Exception as _exc:
                 logger.error('[DetailWindow] ep info: %s' % str(_exc))
 
-        # ── Background media: fanart slideshow for CW items, trailer otherwise ──
+        # ── Background media: artwork only, never autoplay video ──
         tmdb_id_tr = str(item.infoLabels.get('tmdb_id') or '').strip()
         ctype_tr   = 'tv' if getattr(item, 'contentType', '') in ('tvshow', 'episode') else 'movie'
         is_cw_item = bool(watch_history.get(_cw_key(item)))
@@ -9231,19 +9231,8 @@ class DetailWindow(xbmcgui.WindowXMLDialog):
             pass
 
         if is_cw_item:
-            # CW item: rotate TMDB backdrops every 5 s, no trailer
-            t2 = threading.Thread(
-                target=self._start_fanart_slideshow,
-                args=(tmdb_id_tr, ctype_tr, fanart),
-            )
-        else:
-            # Normal item: play trailer
-            t2 = threading.Thread(
-                target=self._fetch_and_start_trailer,
-                args=(title, year, tmdb_id_tr, ctype_tr, trailer, _trailer_kind(item)),
-            )
-        t2.daemon = True
-        t2.start()
+            threading.Thread(target=self._start_fanart_slideshow,
+                             args=(tmdb_id_tr, ctype_tr, fanart), daemon=True).start()
 
     def _start_fanart_slideshow(self, tmdb_id, ctype, initial_fanart=''):
         """
