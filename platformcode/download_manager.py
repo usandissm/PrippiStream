@@ -1238,6 +1238,7 @@ class DownloadManager(object):
 # ── Entry builders ──────────────────────────────────────────────────────────
 
 def _entry_from_item(item):
+    from platformcode import trackpreferences
     ct = getattr(item, 'contentType', '') or ''
     title = (getattr(item, 'fulltitle', '') or getattr(item, 'show', '') or
              getattr(item, 'contentTitle', '') or getattr(item, 'title', '') or '')
@@ -1255,6 +1256,7 @@ def _entry_from_item(item):
             'key': key, 'type': 'episode', 'title': ep_title,
             'show_title': show, 'show_key': show_key,
             'season': season, 'episode': episode,
+            'track_identity': trackpreferences.identity(item),
             'thumbnail': getattr(item, 'thumbnail', '') or '',
             'fanart': getattr(item, 'fanart', '') or getattr(item, 'thumbnail', '') or '',
         }
@@ -1262,6 +1264,7 @@ def _entry_from_item(item):
         'key': 'dlmovie_' + _sanitize(title).lower().replace(' ', '_'),
         'type': 'movie', 'title': title, 'show_title': '', 'show_key': '',
         'season': 0, 'episode': 0,
+        'track_identity': trackpreferences.identity(item),
         'thumbnail': getattr(item, 'thumbnail', '') or '',
         'fanart': getattr(item, 'fanart', '') or getattr(item, 'thumbnail', '') or '',
     }

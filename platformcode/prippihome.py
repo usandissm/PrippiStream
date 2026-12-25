@@ -4316,15 +4316,10 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
         player  = _AvReadyPlayer()
         monitor = xbmc.Monitor()
 
-        # ── Start audio/sub preference thread IMMEDIATELY ──
-        # Must be launched BEFORE we wait for isPlaying() so the thread is already
-        # blocking on av_started.wait() when onAVStarted fires (~1-2s into startup).
-        # If called after isPlaying() is True, onAVStarted has already fired and
-        # the event would never be received (15s timeout → silent failure).
+        # Observe track choices for this playback, including manual changes.
         t_audio = threading.Thread(
             target=_apply_audio_sub_pref,
-            args=(player, item),
-            kwargs={'av_started_event': player.av_started})
+            args=(player, item))
         t_audio.daemon = True
         t_audio.start()
 
@@ -5065,11 +5060,15 @@ class PrippiHomeWindow(xbmcgui.WindowXML):
             li.setContentLookup(False)
             offline_player = _AvReadyPlayer()
             offline_player.play(play_url, li)
-            def _offline_forced_subtitles():
-                offline_player.av_started.wait(timeout=15)
-                from platformcode import subtitlepolicy
-                subtitlepolicy.apply_default(offline_player)
-            threading.Thread(target=_offline_forced_subtitles, daemon=True).start()
+            def _offline_track_preferences():
+                try:
+                    from platformcode import downloads_db, trackpreferences
+                    entry = downloads_db.get(db_key)
+                    trackpreferences.watch(offline_player, trackpreferences.download_identity(entry),
+                                           expected_path=play_url)
+                except Exception as exc:
+                    logger.error('[Tracks] offline observer: %s' % type(exc).__name__)
+            threading.Thread(target=_offline_track_preferences, daemon=True).start()
         except Exception as exc:
             logger.error('[PrippiHome] _play_local_file: %s' % str(exc))
             xbmcgui.Dialog().notification(
@@ -7177,71 +7176,28 @@ def _build_next_ep(ctx):
 
 # ── Module-level helpers ────────────────────────────────────────────────────────
 
-def _apply_audio_sub_pref(player, item, av_started_event=None):
-    """
-    Apply the user's saved subtitle preference for this content after onAVStarted.
-    Audio track selection is now handled by setting locale.audiolanguage BEFORE
-    RunPlugin (see _launch), so Kodi picks the right track from frame 0 with no skip.
-    This function only handles subtitles (on/off/language).
-    """
+def _apply_audio_sub_pref(player, item):
+    """Apply and record the native Kodi player choices for this title."""
     try:
         if item is None:
             return
-        addon   = xbmcaddon.Addon()
-        tmdb_id = str(item.infoLabels.get('tmdb_id') or '').strip()
-        key     = tmdb_id or re.sub(r'[^a-z0-9]', '',
-                                    (item.fulltitle or item.show or '').lower())
-        audio_pref = addon.getSetting('audiolang_%s' % key) or ''
-        sub_pref   = addon.getSetting('sublang_%s'   % key) or ''
-
-        # Wait for A/V pipeline ready before touching subtitle tracks
-        if av_started_event is not None:
-            av_started_event.wait(timeout=15)
-        else:
-            for _ in range(50):
-                xbmc.sleep(100)
-                if not player.isPlaying():
-                    return
-                if player.getAvailableAudioStreams():
-                    break
-
-        if not player.isPlaying():
-            return
-
-        from platformcode import subtitlepolicy
-        if subtitlepolicy.apply_default(player):
-            return
-        if not sub_pref:
-            return
-        # ── Subtitles ──
-        if sub_pref == u'Nessun sottotitolo':
-            player.showSubtitles(False)
-        else:
-            target_sub = None
-            if 'Italiano' in sub_pref:
-                target_sub = 'ital'
-            elif 'Inglese' in sub_pref:
-                target_sub = 'engl'
-            elif 'Come audio' in sub_pref:
-                if audio_pref and 'Italiano' in audio_pref:
-                    target_sub = 'ital'
-                elif audio_pref and 'Inglese' in audio_pref:
-                    target_sub = 'engl'
-            if target_sub:
-                sub_streams = player.getAvailableSubtitleStreams()
-                chosen = None
-                for idx, s in enumerate(sub_streams):
-                    sl = s.lower()
-                    if target_sub in sl or \
-                            (target_sub == 'ital' and sl in ('it', 'ita')) or \
-                            (target_sub == 'engl' and sl in ('en', 'eng')):
-                        chosen = idx
-                        break
-                if chosen is not None:
-                    player.setSubtitleStream(chosen)
-                    player.showSubtitles(True)
+        from platformcode import trackpreferences
+        # Older releases stored language-only choices in the details dialog.
+        addon = xbmcaddon.Addon()
+        tmdb = str(item.infoLabels.get('tmdb_id') or '').strip()
+        key = tmdb or re.sub(r'[^a-z0-9]', '', (item.fulltitle or item.show or '').lower())
+        audio = addon.getSetting('audiolang_%s' % key) if key else ''
+        sub = addon.getSetting('sublang_%s' % key) if key else ''
+        if 'Come audio' in (sub or ''):
+            sub = audio
+        legacy = {}
+        if sub == 'Nessun sottotitolo':
+            legacy['subtitle'] = 'off'
+        elif 'Italiano' in (sub or '') or 'Inglese' in (sub or ''):
+            legacy['subtitle'] = {'language': 'it' if 'Italiano' in sub else 'en'}
+        trackpreferences.watch(player, trackpreferences.identity(item), legacy=legacy)
     except Exception as exc:
-        logger.error('[CW] _apply_audio_sub_pref: %s' % str(exc))
+        logger.error('[Tracks] online observer: %s' % type(exc).__name__)
 
 
 def _clear_kodi_resume(ep_url):

@@ -1,3 +1,8 @@
+## 2.0.18
+Novità dell’aggiornamento
+
+- Le scelte di audio e sottotitoli vengono ricordate tra gli episodi della stessa serie, anche per i download.
+
 ## 2.0.17
 Novità dell’aggiornamento
 

@@ -40,7 +40,7 @@ def main():
             '_fourk', 'prippihome', 'skyepg', 'sportchannels', 'tvchannels', 'changelog',
             'taskpool', 'mediahosting', 'tgevents', 'eventavailability', 'eventcalendar', 'officialfixtures', 'iptv_pool',
             'eventpresentation', 'eventquality', 'eventresolver', 'eventtime', 'eventartnet', 'liveepg',
-            'profile_sync', 'profile_kodi', 'watch_history', 'subtitlepolicy', 'download_manager',
+            'profile_sync', 'profile_kodi', 'watch_history', 'subtitlepolicy', 'download_manager', 'trackpreferences',
             'live_catalog', 'live_channel_name', 'live_iptv_direct_local', 'live_zap_toast',
             'live_device_access', 'live_proof', 'live_profiles', 'managed_live', 'daddy_resolver')]
     for name in runtime:

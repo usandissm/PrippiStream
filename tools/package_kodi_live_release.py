@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = ['addon.xml', 'changelog.txt', 'channels.json', 'channels/raiplay.py', 'resources/settings.xml', 'specials/setting.py'] + [
     'platformcode/' + name + '.py' for name in ('eventcalendar', 'officialfixtures', 'eventpresentation',
         'tgevents', 'eventresolver', 'eventquality', 'live_proof', 'iptv_pool', 'prippihome', 'sportchannels', 'mediahosting',
-        'live_catalog', 'live_iptv_direct_local', 'live_device_access', 'live_profiles', 'managed_live', 'daddy_resolver')]
+        'live_catalog', 'live_iptv_direct_local', 'live_device_access', 'live_profiles', 'managed_live', 'daddy_resolver',
+        'trackpreferences', 'download_manager')]
 
 
 def main():
